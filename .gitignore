@@ -1,0 +1,31 @@
+# ---- 运行时数据（含用户图库、缩略图、日志，绝不入库） ----
+图库/data/
+图库/dist/
+图库/dist_backup_1106/
+图库/build/
+
+# ---- Python 缓存 ----
+__pycache__/
+*.py[cod]
+图库/.tmp-run-*/
+
+# ---- CAD 插件编译中间产物（源码在 cad_bridge/，用脚本重建） ----
+图库/cad_bridge/**/bin/
+图库/cad_bridge/**/obj/
+图库/cad_bridge/*.dll
+*.pdb
+*.user
+
+# ---- 临时与调研文件 ----
+_review/
+_m0/
+.workbuddy/
+$null
+acad.err
+图库/tests/.tmp/
+.gitstore/
+.git/
+*_probe.dll
+.gitalt/
+.repo-tmp/
+/w.txt
