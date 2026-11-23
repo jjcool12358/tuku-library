@@ -1,0 +1,1009 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>结构图库</title>
+<style>
+  :root{
+    --bg:#f4f5f7; --panel:#fff; --line:#e3e6ea; --text:#1f2933; --muted:#7b8794;
+    --brand:#2b6cb0; --brand-soft:#e8f0fa; --warn:#b7791f; --warn-soft:#fdf6e3;
+    --shadow:0 1px 2px rgba(16,24,40,.06), 0 4px 12px rgba(16,24,40,.06);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    font:14px/1.5 "Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+    background:var(--bg); color:var(--text); overflow:hidden;
+  }
+  .app{display:grid; grid-template-columns:220px 1fr; grid-template-rows:52px 1fr; height:100vh}
+  header{
+    grid-column:1/3; display:flex; align-items:center; gap:12px;
+    padding:0 16px; background:var(--panel); border-bottom:1px solid var(--line);
+  }
+  header h1{font-size:15px; margin:0 8px 0 0; font-weight:600; letter-spacing:.5px; white-space:nowrap; flex:0 0 auto}
+  .search{flex:1 1 180px; min-width:140px; max-width:420px; position:relative}
+  .search input{
+    width:100%; height:32px; padding:0 10px 0 30px; border:1px solid var(--line);
+    border-radius:6px; background:#fbfcfd; font-size:13px; outline:none;
+  }
+  .search input:focus{border-color:var(--brand); background:#fff}
+  .search::before{content:""; position:absolute; left:10px; top:9px; width:12px; height:12px;
+    border:2px solid var(--muted); border-radius:50%; opacity:.7}
+  .btn{
+    height:32px; padding:0 12px; border:1px solid var(--line); background:#fff;
+    border-radius:6px; cursor:pointer; font-size:13px; color:var(--text); white-space:nowrap;
+  }
+  .btn:hover{border-color:#c9d2dc; background:#fafbfc}
+  .btn.primary{background:var(--brand); border-color:var(--brand); color:#fff}
+  .btn.primary:hover{background:#245a94}
+  .btn:disabled{opacity:.5; cursor:default}
+  aside{
+    background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:10px 8px;
+  }
+  .cat{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:7px 10px; border-radius:6px; cursor:pointer; color:#3e4c59; font-size:13px;
+  }
+  .cat:hover{background:#f2f4f7}
+  .cat.active{background:var(--brand-soft); color:var(--brand); font-weight:600}
+  .cat .n{color:var(--muted); font-size:12px; font-weight:400; flex:0 0 auto}
+  .cat .cname{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .cat .cbtns{display:none; gap:5px; margin-left:6px}
+  .cat:hover .cbtns{display:flex}
+  .cat .cb{font-style:normal; font-size:11px; color:var(--muted); padding:0 2px; cursor:pointer}
+  .cat .cb:hover{color:var(--brand)}
+  .cat .tw{width:14px; flex:0 0 auto; color:var(--muted); font-size:10px; cursor:pointer; user-select:none}
+  .side-title{display:flex; align-items:center; justify-content:space-between;
+    font-size:11px; color:var(--muted); padding:12px 10px 6px; letter-spacing:1px}
+  .side-title .addcat{color:var(--brand); letter-spacing:0; cursor:pointer; font-size:11px}
+  .side-title .addcat:hover{text-decoration:underline}
+  main{overflow:auto; padding:14px 16px 80px; position:relative}
+  .empty{color:var(--muted); text-align:center; padding:80px 0; line-height:2}
+  .grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:14px}
+  .card{
+    background:var(--panel); border:1px solid var(--line); border-radius:8px;
+    overflow:hidden; cursor:pointer; position:relative; transition:box-shadow .12s,transform .12s;
+  }
+  .card:hover{box-shadow:var(--shadow); transform:translateY(-1px)}
+  .card.sel{border-color:var(--brand); box-shadow:0 0 0 2px var(--brand-soft)}
+  .card .imgbox{height:150px; background:#fff; display:flex; align-items:center; justify-content:center;
+    border-bottom:1px solid var(--line); padding:6px}
+  .card img{max-width:100%; max-height:100%; object-fit:contain}
+  .card .meta{padding:8px 10px}
+  .card .name{font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .card .sub{font-size:11px; color:var(--muted); margin-top:2px; display:flex; gap:8px}
+  .badge{
+    position:absolute; top:6px; left:6px; font-size:11px; padding:1px 6px; border-radius:4px;
+    background:var(--warn-soft); color:var(--warn); border:1px solid #f0e3c0;
+  }
+  .detail{
+    position:fixed; right:0; top:52px; bottom:0; width:min(440px,94vw); background:var(--panel);
+    border-left:1px solid var(--line); padding:16px; overflow:auto;
+    transform:translateX(100%); transition:transform .18s ease; z-index:5;
+  }
+  .detail.open{transform:none; box-shadow:-8px 0 24px rgba(16,24,40,.06)}
+  .detail h2{font-size:14px; margin:0 0 4px; word-break:break-all}
+  .detail .preview{background:#fff; border:1px solid var(--line); border-radius:8px;
+    padding:8px; margin:10px 0 14px; text-align:center}
+  .detail .preview img{max-width:100%; max-height:400px; border-radius:6px}
+  .field{margin-bottom:12px}
+  .field label{display:block; font-size:12px; color:var(--muted); margin-bottom:4px}
+  .field input,.field select{
+    width:100%; height:32px; padding:0 8px; border:1px solid var(--line);
+    border-radius:6px; font-size:13px; font-family:inherit; background:#fff; outline:none;
+  }
+  .field input:focus,.field select:focus{border-color:var(--brand)}
+  .insopt{display:inline-flex; align-items:center; gap:4px; font-size:12px; color:var(--muted)}
+  .insopt input{width:52px; height:28px; padding:0 6px; border:1px solid var(--line);
+    border-radius:6px; font-size:13px; font-family:inherit; background:#fff; outline:none}
+  .insopt input:focus{border-color:var(--brand)}
+  .kv{display:grid; grid-template-columns:72px 1fr; gap:6px 10px; font-size:12px; color:#52606d}
+  .kv span{word-break:break-all}
+  .kv b{font-weight:400; color:var(--muted)}
+  .toast{
+    position:fixed; right:16px; bottom:16px; width:320px; background:#1f2933; color:#fff;
+    border-radius:8px; padding:10px 12px; font-size:12.5px; opacity:0; transform:translateY(8px);
+    transition:opacity .2s, transform .2s; pointer-events:none; z-index:20;
+  }
+  .toast.show{opacity:1; transform:none}
+  .bulkbar{
+    position:fixed; left:50%; bottom:18px; transform:translateX(-50%) translateY(10px);
+    background:#1f2933; color:#fff; border-radius:8px; padding:8px 10px; display:none;
+    align-items:center; gap:8px; z-index:15; box-shadow:0 6px 24px rgba(16,24,40,.24);
+  }
+  .bulkbar.show{display:flex; transform:translateX(-50%)}
+  .bulkbar select{height:28px; border-radius:4px; border:0; padding:0 6px; font-size:12px}
+  .bulkbar .ghost{background:transparent; border:1px solid rgba(255,255,255,.3); color:#fff}
+  @media (max-width:760px){ .pathbar{display:none} }
+  .pathbar{font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis; max-width:180px; flex:0 1 auto}
+  .pathbar a{color:var(--brand); cursor:pointer; text-decoration:none}
+  .gridbar{display:flex; align-items:center; gap:10px; margin:0 0 10px;
+    font-size:12px; color:var(--muted)}
+  .gridbar .grow{flex:1}
+  .gridbar .mini{height:24px; padding:0 9px; font-size:12px; border:1px solid var(--line);
+    background:#fff; border-radius:5px; cursor:pointer; color:#3e4c59}
+  .gridbar .mini:hover{background:#f2f4f7; border-color:#c9d2dc}
+  .dlg-mask{position:fixed; inset:0; background:rgba(15,23,42,.35); display:none;
+    align-items:center; justify-content:center; z-index:30}
+  .dlg-mask.show{display:flex}
+  .dlg{background:#fff; border-radius:10px; width:min(500px,94vw); max-height:88vh;
+    overflow:auto; padding:18px; box-shadow:0 20px 60px rgba(16,24,40,.25)}
+  .dlg h3{margin:0 0 12px; font-size:15px}
+  .dlg .tabs{display:flex; gap:18px; margin-bottom:14px; font-size:13px}
+  .dlg .tabs label{cursor:pointer; display:flex; gap:5px; align-items:center; color:#3e4c59}
+  .row3{display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px}
+  .ck{display:flex; align-items:center; gap:6px; font-size:13px; margin:10px 0 0;
+    cursor:pointer; color:#3e4c59}
+  .prev{margin-top:14px; border:1px solid var(--line); border-radius:8px; background:#fbfcfd}
+  .prev > label{display:block; font-size:11px; color:var(--muted); padding:8px 10px 4px; letter-spacing:1px}
+  .prev .rows{padding:0 10px 10px; font-size:12px; max-height:190px; overflow:auto}
+  .prev .rows .r{display:flex; gap:8px; padding:4px 0; border-bottom:1px dashed #eef1f4; align-items:baseline}
+  .prev .rows .r:last-child{border:0}
+  .prev .old{color:var(--muted); flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .prev .arr{color:#c3ccd5; flex:0 0 auto}
+  .prev .new{flex:1; min-width:0; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .prev .new.still{color:var(--warn); font-weight:400}
+  .dlg-btns{display:flex; gap:8px; margin-top:14px; justify-content:flex-end}
+  .hover-preview{
+    position:fixed; z-index:40; pointer-events:none; background:#fff; border:1px solid var(--line);
+    border-radius:10px; padding:6px; box-shadow:0 12px 40px rgba(16,24,40,.22);
+  }
+  .hover-preview img{display:block; max-width:320px; max-height:320px; border-radius:6px}
+  .gridbar .mini.active{background:var(--brand-soft); border-color:var(--brand); color:var(--brand); font-weight:600}
+  .restore{
+    margin-top:6px; width:100%; height:26px; font-size:12px; cursor:pointer; border:1px solid var(--brand);
+    background:var(--brand-soft); color:var(--brand); border-radius:5px;
+  }
+  .restore:hover{background:var(--brand); color:#fff}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>结构图库</h1>
+    <div class="search"><input id="q" placeholder="搜名称、块名、分类"></div>
+    <div class="pathbar" id="pathbar"></div>
+    <button class="btn" id="btnOpen">打开入库文件夹</button>
+    <button class="btn primary" id="btnScan">扫描入库</button>
+    <button class="btn" id="btnThumbs" title="把已有图块补成高清预览图（需本机装 AutoCAD）">重新生成预览图</button>
+  </header>
+
+  <aside>
+    <div class="side-title">分类<span class="addcat" id="addCat" title="新增分类">＋ 新增</span></div>
+    <div id="cats"></div>
+    <div class="side-title">状态</div>
+    <div class="cat" data-status="unnamed" id="catUnnamed">
+      <span>待命名</span><span class="n" id="nUnnamed">0</span>
+    </div>
+    <div class="cat" id="catRecycle" title="误删的图块在这里恢复">
+      <span>回收站</span><span class="n" id="nRecycle">0</span>
+    </div>
+  </aside>
+
+  <main>
+    <div class="gridbar" id="gridbar" style="display:none">
+      <span id="countInfo"></span>
+      <span id="multiHint" style="display:none;color:var(--warn)">已开启多选：点图块切换选中，按住 Ctrl 点击也可多选</span>
+      <span class="grow"></span>
+      <span id="recGroup" style="display:none">
+        <button class="mini" id="recRestore">恢复所选</button>
+        <button class="mini" id="recPurge" style="color:#b02a2a">彻底删除所选</button>
+        <button class="mini" id="recBack">返回图库</button>
+      </span>
+      <span id="normGroup">
+        <button class="mini" id="selMode">多选</button>
+        <button class="mini" id="selAll">全选本视图</button>
+        <button class="mini" id="selNone">清除选择</button>
+      </span>
+    </div>
+    <div id="grid" class="grid"></div>
+    <div id="empty" class="empty" style="display:none">
+      还没有素材。<br>
+      在 AutoCAD 里框选构件，输入 <b>xzrk</b>，基点直接回车，文件会出现在「新增入库」里。
+    </div>
+  </main>
+</div>
+
+<div class="detail" id="detail">
+  <h2 id="dName">—</h2>
+  <div style="font-size:12px;color:var(--muted)" id="dSub"></div>
+  <div class="preview"><img id="dImg" alt=""></div>
+  <div class="field">
+    <label>显示名称（只改库里的名字，不动磁盘文件）</label>
+    <input id="dInput" placeholder="例如：梁上开洞加强-圆洞">
+  </div>
+  <div class="field">
+    <label>分类</label>
+    <select id="dCat"></select>
+  </div>
+  <div class="kv" id="dKv"></div>
+  <div style="margin-top:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center">
+    <button class="btn primary" id="dInsert">插入到 CAD</button>
+    <label class="insopt">比例 <input id="dScale" type="number" value="1" min="0.01" step="0.1"></label>
+    <label class="insopt">旋转° <input id="dRot" type="number" value="0" step="5"></label>
+    <button class="btn" id="dSave">保存</button>
+    <button class="btn" id="dClose">关闭</button>
+    <button class="btn" id="dDel" style="margin-left:auto;color:#b02a2a">删除记录</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="hover-preview" id="hoverPrev" style="display:none"><img id="hoverImg" alt=""></div>
+
+<div class="bulkbar" id="bulkbar">
+  <span id="bulkN">已选 0 项</span>
+  <select id="bulkCat"></select>
+  <button class="btn primary" id="bulkMove">移到此分类</button>
+  <button class="btn primary" id="bulkInsert">插入到 CAD</button>
+  <label class="insopt">比例 <input id="bulkScale" type="number" value="1" min="0.01" step="0.1"></label>
+  <label class="insopt">旋转° <input id="bulkRot" type="number" value="0" step="5"></label>
+  <button class="btn ghost" id="bulkRename">批量重命名</button>
+  <button class="btn ghost" id="bulkDel">删除</button>
+  <button class="btn ghost" id="bulkClear">取消</button>
+</div>
+
+<div class="dlg-mask" id="dlgMask">
+  <div class="dlg">
+    <h3>批量重命名（<span id="dlgN">0</span> 项）</h3>
+    <div class="tabs">
+      <label><input type="radio" name="rmode" value="tpl" checked> 按模板命名</label>
+      <label><input type="radio" name="rmode" value="rep"> 查找替换</label>
+    </div>
+    <div id="paneTpl">
+      <div class="field">
+        <label>名称（前缀）</label>
+        <input id="tPrefix" placeholder="例如：框架梁-吊筋大样">
+      </div>
+      <div class="row3">
+        <div class="field">
+          <label>分隔符</label>
+          <select id="tSep">
+            <option value="-" selected>-</option>
+            <option value="_">_</option>
+            <option value=" ">空格</option>
+            <option value="">不加</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>起始编号</label>
+          <input id="tStart" type="number" value="1" min="0">
+        </div>
+        <div class="field">
+          <label>编号位数</label>
+          <select id="tPad">
+            <option value="1">1（1,2,3…）</option>
+            <option value="2">2（01,02…）</option>
+            <option value="3" selected>3（001,002…）</option>
+          </select>
+        </div>
+      </div>
+      <label class="ck"><input type="checkbox" id="tNum" checked> 末尾加序号（不加则全部同名）</label>
+    </div>
+    <div id="paneRep" style="display:none">
+      <div class="field">
+        <label>查找内容</label>
+        <input id="rFind" placeholder="现有名称中要替换的文字">
+      </div>
+      <div class="field">
+        <label>替换为（留空即删除该文字）</label>
+        <input id="rTo" placeholder="替换后的文字">
+      </div>
+      <div style="font-size:12px;color:var(--muted)">只对有名称的条目有效；未命名的占位名（XZRK…）不参与。</div>
+    </div>
+    <div class="prev">
+      <label>预览（按当前网格顺序编号）</label>
+      <div class="rows" id="dlgPrev"></div>
+    </div>
+    <div class="dlg-btns">
+      <button class="btn primary" id="dlgApply">应用重命名</button>
+      <button class="btn" id="dlgCancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<div class="dlg-mask" id="askMask">
+  <div class="dlg" style="width:min(380px,94vw)">
+    <h3 id="askTitle">新建分类</h3>
+    <div class="field">
+      <label id="askLabel">名称</label>
+      <input id="askInput" placeholder="例如：钢结构节点">
+    </div>
+    <div class="dlg-btns">
+      <button class="btn primary" id="askOk">确定</button>
+      <button class="btn" id="askCancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<div class="dlg-mask" id="mvMask">
+  <div class="dlg" style="width:min(380px,94vw)">
+    <h3 id="mvTitle">移动分类</h3>
+    <div class="field">
+      <label>移动到</label>
+      <select id="mvSel" style="width:100%; padding:6px 8px"></select>
+    </div>
+    <div class="dlg-btns">
+      <button class="btn primary" id="mvOk">确定</button>
+      <button class="btn" id="mvCancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let items = [], cats = [], selected = new Set(), currentCat = null, currentDetail = null, unnamedOnly = false;
+let multiMode = false, recycleView = false, recycleItems = [];
+
+async function api(url, opt){
+  const r = await fetch(url, opt);
+  if(!r.ok){
+    let msg = `HTTP ${r.status}`;
+    try{ const j = await r.json(); msg = j.error || msg; }catch(_){ }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+// 应用内单行输入弹框（替代 prompt：内嵌浏览器窗口可能禁用原生 prompt）
+function askText(title, label, value=''){
+  return new Promise(resolve=>{
+    $('#askTitle').textContent = title;
+    $('#askLabel').textContent = label;
+    $('#askInput').value = value;
+    $('#askMask').classList.add('show');
+    setTimeout(()=>{ $('#askInput').focus(); $('#askInput').select(); }, 30);
+
+    const cleanup = ()=>{
+      $('#askOk').onclick = null; $('#askCancel').onclick = null;
+      $('#askInput').onkeydown = null; $('#askMask').onclick = null;
+    };
+    const done = v => { $('#askMask').classList.remove('show'); cleanup(); resolve(v); };
+    const ok = ()=> done($('#askInput').value.trim());
+    $('#askOk').onclick = ok;
+    $('#askCancel').onclick = ()=> done(null);
+    $('#askInput').onkeydown = e=>{
+      if(e.key === 'Enter'){ e.preventDefault(); ok(); }
+      if(e.key === 'Escape'){ e.stopPropagation(); done(null); }
+    };
+    $('#askMask').onclick = e=>{ if(e.target === $('#askMask')) done(null); };
+  });
+}
+
+// 应用内下拉选择弹框（移动分类用）
+function askSelect(title, opts){
+  return new Promise(resolve=>{
+    $('#mvTitle').textContent = title;
+    $('#mvSel').innerHTML = opts.map(o=>`<option value="${o.v}">${esc(o.t)}</option>`).join('');
+    $('#mvMask').classList.add('show');
+    const cleanup = ()=>{ $('#mvOk').onclick = null; $('#mvCancel').onclick = null; $('#mvMask').onclick = null; };
+    const done = v => { $('#mvMask').classList.remove('show'); cleanup(); resolve(v); };
+    $('#mvOk').onclick = ()=> done($('#mvSel').value);
+    $('#mvCancel').onclick = ()=> done(null);
+    $('#mvMask').onclick = e=>{ if(e.target === $('#mvMask')) done(null); };
+  });
+}
+
+// ---------------- 分类树（多级文件夹） ----------------
+const expanded = new Set();
+let treeInited = false;
+
+function catTree(){
+  const byId = new Map(cats.map(c=>[c.id, Object.assign({}, c, {children:[]})]));
+  const roots = [];
+  for(const c of byId.values()){
+    if(c.parent_id && byId.has(c.parent_id)) byId.get(c.parent_id).children.push(c);
+    else roots.push(c);
+  }
+  return roots;
+}
+
+function flatCats(){
+  const out = [];
+  (function walk(ns){ for(const n of ns){ out.push(n); walk(n.children); } })(catTree());
+  return out;
+}
+
+function catPath(c){
+  const byId = new Map(cats.map(x=>[x.id, x]));
+  const parts = [c.name];
+  let pid = c.parent_id, guard = 0;
+  while(pid && byId.has(pid) && guard++ < 20){
+    const p = byId.get(pid);
+    parts.unshift(p.name);
+    pid = p.parent_id;
+  }
+  return parts.join(' / ');
+}
+
+function subtreeSet(id){
+  const kids = new Map();
+  cats.forEach(c=>{ const k = c.parent_id || 0; if(!kids.has(k)) kids.set(k, []); kids.get(k).push(c.id); });
+  const out = new Set(), stack = [id];
+  while(stack.length){ const x = stack.pop(); out.add(x); (kids.get(x)||[]).forEach(y=>stack.push(y)); }
+  return out;
+}
+
+function subtreeCount(id, st){
+  let sum = 0;
+  for(const x of subtreeSet(id)) sum += (st.by_cat||{})[x] || 0;
+  return sum;
+}
+
+function toast(msg, ms=2600){
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._t); t._t = setTimeout(()=>t.classList.remove('show'), ms);
+}
+
+function isUnnamed(it){
+  // 只看显示名：块名不可靠（WBLOCK 出来的常是时间戳或哈希），
+  // 用户已经命名的条目不能因为块名像 XZRK... 就继续标「待命名」
+  const n = (it.display_name || '').trim();
+  return !n || /^XZRK\d{14}$/i.test(n);
+}
+
+function fmtTime(ts){
+  if(!ts) return '';
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getMonth()+1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function titleOf(it){
+  return isUnnamed(it) ? `未命名 · ${fmtTime(it.created_at)}` : it.display_name;
+}
+
+function fmtSize(b){ return b > 1048576 ? (b/1048576).toFixed(1)+' MB' : Math.round(b/1024)+' KB'; }
+
+function bigThumb(rel){ return rel ? rel.replace(/\.png$/, '_big.png') : ''; }
+function showHover(it, x, y){
+  const big = it.thumb_rel ? bigThumb(it.thumb_rel) : '';
+  if(!big){ hideHover(); return; }
+  const img = $('#hoverImg');
+  img.onerror = ()=>{ img.onerror = null; img.src = '/thumb/' + it.thumb_rel; };
+  img.src = '/thumb/' + big;
+  $('#hoverPrev').style.display = 'block';
+  positionHover(x, y);
+}
+function positionHover(x, y){
+  const hp = $('#hoverPrev');
+  hp.style.left = (x + 16) + 'px';
+  hp.style.top = (y + 16) + 'px';
+  const r = hp.getBoundingClientRect();
+  if(r.right > innerWidth - 8) hp.style.left = (x - r.width - 16) + 'px';
+  if(r.bottom > innerHeight - 8) hp.style.top = (y - r.height - 16) + 'px';
+}
+function hideHover(){ $('#hoverPrev').style.display = 'none'; }
+
+function renderCats(){
+  const st = window.statsData || {total:0, unnamed:0, unclassified:0, by_cat:{}};
+  const roots = catTree();
+  if(!treeInited){
+    (function mark(ns){ for(const n of ns){ if(n.children.length) expanded.add(n.id); mark(n.children); } })(roots);
+    treeInited = true;
+  }
+  let html = `<div class="cat ${currentCat===null&&!unnamedOnly?'active':''}" data-cat="all">
+                <span>全部</span><span class="n">${st.total}</span></div>`;
+  html += `<div class="cat ${currentCat===0?'active':''}" data-cat="0">
+             <span>未分类</span><span class="n">${st.unclassified}</span></div>`;
+  (function walk(ns, depth){
+    for(const c of ns){
+      const cnt = subtreeCount(c.id, st);
+      const hasKids = c.children.length > 0;
+      html += `<div class="cat ${currentCat===c.id?'active':''}" data-cat="${c.id}" style="padding-left:${10+depth*16}px">
+                 <span class="tw" data-tw="${hasKids ? c.id : ''}">${hasKids ? (expanded.has(c.id) ? '▾' : '▸') : ''}</span>
+                 <span class="cname">${esc(c.name)}</span><span class="n">${cnt || ''}</span>
+                 <span class="cbtns"><i class="cb" data-op="add" title="新建子分类">＋</i><i class="cb" data-op="mv" title="移动到">⇄</i><i class="cb" data-op="ren" title="重命名">✎</i><i class="cb" data-op="del" title="删除">✕</i></span></div>`;
+      if(hasKids && expanded.has(c.id)) walk(c.children, depth + 1);
+    }
+  })(roots, 0);
+  $('#cats').innerHTML = html;
+  // 展开 / 收起箭头（不触发筛选）
+  $('#cats').querySelectorAll('.tw').forEach(t=>{
+    if(!t.dataset.tw) return;
+    t.onclick = e=>{
+      e.stopPropagation();
+      const id = Number(t.dataset.tw);
+      if(expanded.has(id)) expanded.delete(id); else expanded.add(id);
+      renderCats();
+    };
+  });
+  $('#cats').querySelectorAll('.cat').forEach(el=>{
+    el.onclick = ()=>{
+      const v = el.dataset.cat;
+      unnamedOnly = false; $('#catUnnamed').classList.remove('active');
+      currentCat = v === 'all' ? null : Number(v);
+      renderCats(); load();
+    };
+  });
+  // 分类行右侧的重命名 / 删除（不触发筛选）
+  $('#cats').querySelectorAll('.cb').forEach(b=>{
+    b.onclick = async e => {
+      e.stopPropagation();
+      const id = Number(b.closest('.cat').dataset.cat);
+      const c = cats.find(x => x.id === id);
+      if(!c) return;
+      if(b.dataset.op === 'add'){
+        const name = await askText(`新建子分类（${c.name} 下）`, '分类名称');
+        if(!name) return;
+        try{
+          await api('/api/categories', {method:'POST',
+            headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, parent_id:id})});
+          expanded.add(id);
+          toast(`已新增子分类「${name}」`);
+        }catch(err){ toast('新增失败：' + err.message); }
+        await load();
+      }else if(b.dataset.op === 'mv'){
+        const selfAndKids = subtreeSet(id);
+        const opts = [{v:'', t:'（顶级）'}].concat(
+          flatCats().filter(x=>!selfAndKids.has(x.id)).map(x=>({v:String(x.id), t:catPath(x)})));
+        const v = await askSelect(`移动分类「${c.name}」到`, opts);
+        if(v === null) return;
+        try{
+          await api(`/api/categories/${id}`, {method:'PATCH',
+            headers:{'Content-Type':'application/json'}, body: JSON.stringify({parent_id: v ? Number(v) : null})});
+          toast(`已移动分类「${c.name}」`);
+        }catch(err){ toast('移动失败：' + err.message); }
+        await load();
+      }else if(b.dataset.op === 'ren'){
+        const name = await askText('重命名分类', '分类名称', c.name);
+        if(name === null) return;
+        try{
+          await api(`/api/categories/${id}`, {method:'PATCH',
+            headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
+          toast(`分类已改名为「${name}」`);
+        }catch(err){ toast('改名失败：' + err.message); }
+        await load();
+      }else{
+        const n = c.n || 0;
+        const kids = cats.filter(x => x.parent_id === id).length;
+        const tip = `删除分类「${c.name}」？\n该分类下 ${n} 个图块会变成「未分类」（图块本身不删）` +
+          (kids ? `，${kids} 个子分类会上移一级。` : '。');
+        if(!confirm(tip)) return;
+        try{
+          await api(`/api/categories/${id}`, {method:'DELETE'});
+          if(currentCat === id) currentCat = null;
+          toast(`已删除分类「${c.name}」`);
+        }catch(err){ toast('删除失败：' + err.message); }
+        await load();
+      }
+    };
+  });
+  $('#catUnnamed').classList.toggle('active', unnamedOnly);
+  $('#nUnnamed').textContent = st.unnamed;
+  $('#bulkCat').innerHTML = `<option value="">未分类</option>` +
+    flatCats().map(c=>`<option value="${c.id}">${esc(catPath(c))}</option>`).join('');
+}
+
+function visibleList(){
+  let list = items;
+  if(unnamedOnly) list = list.filter(isUnnamed);
+  if(currentCat === 0) list = list.filter(i => !i.category_id);
+  else if(currentCat !== null){ const ss = subtreeSet(currentCat); list = list.filter(i => ss.has(i.category_id)); }
+  return list;
+}
+
+function renderGrid(){
+  const g = $('#grid');
+  const list = visibleList();
+
+  $('#empty').style.display = list.length ? 'none' : 'block';
+  $('#gridbar').style.display = list.length ? 'flex' : 'none';
+  $('#countInfo').textContent =
+    `本视图 ${list.length} 项${selected.size ? ` · 已选 ${selected.size} 项` : ''}`;
+  g.innerHTML = list.map(it=>`
+    <div class="card ${selected.has(it.id)?'sel':''}" data-id="${it.id}">
+      ${isUnnamed(it)?'<span class="badge">待命名</span>':''}
+      <div class="imgbox">${it.thumb_rel
+        ? `<img loading="lazy" src="/thumb/${it.thumb_rel}" alt="">`
+        : `<span style="color:#98a2b3;font-size:12px">无预览</span>`}</div>
+      <div class="meta">
+        <div class="name" title="${esc(titleOf(it))}">${esc(titleOf(it))}</div>
+        <div class="sub"><span>${it.category_name || '未分类'}</span><span>${it.unit || ''}</span></div>
+      </div>
+    </div>`).join('');
+
+  g.querySelectorAll('.card').forEach(el=>{
+    el.onclick = e => {
+      const id = Number(el.dataset.id);
+      if(multiMode || e.ctrlKey || e.metaKey){
+        selected.has(id) ? selected.delete(id) : selected.add(id);
+      } else if(e.shiftKey && currentDetail){
+        const ids = list.map(x=>x.id);
+        const a = ids.indexOf(currentDetail), b = ids.indexOf(id);
+        if(a>=0 && b>=0){ selected.clear();
+          for(let i=Math.min(a,b); i<=Math.max(a,b); i++) selected.add(ids[i]); }
+      } else {
+        selected.clear(); selected.add(id); openDetail(id);
+      }
+      renderGrid(); updateBulk();
+    };
+    el.ondblclick = () => insertIds([Number(el.dataset.id)], 1, 0);
+    el.onmouseenter = ev => { const it = items.find(x=>x.id===Number(el.dataset.id)); if(it) showHover(it, ev.clientX, ev.clientY); };
+    el.onmousemove = ev => positionHover(ev.clientX, ev.clientY);
+    el.onmouseleave = hideHover;
+  });
+}
+
+function esc(s){ return (s||'').replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function updateBulk(){
+  const b = $('#bulkbar');
+  if(!recycleView && selected.size > 1){ b.classList.add('show'); $('#bulkN').textContent = `已选 ${selected.size} 项`; }
+  else b.classList.remove('show');
+}
+
+// ---------------- 批量重命名 ----------------
+
+function stillUnnamed(n){
+  n = (n || '').trim();
+  return !n || /^XZRK\d{14}$/i.test(n);
+}
+
+function computeRenames(){
+  // 只处理选中项，顺序跟随当前网格（新→旧）
+  const list = visibleList().filter(i => selected.has(i.id));
+  const mode = document.querySelector('input[name=rmode]:checked').value;
+  if(mode === 'tpl'){
+    const pre = $('#tPrefix').value.trim();
+    const sep = $('#tSep').value;
+    const useNum = $('#tNum').checked;
+    const start = parseInt($('#tStart').value, 10);
+    const pad = parseInt($('#tPad').value, 10);
+    return list.map((it, i) => {
+      let n = pre;
+      if(useNum){
+        const num = String((isNaN(start) ? 1 : start) + i).padStart(pad, '0');
+        n = pre ? pre + sep + num : num;
+      }
+      return {id: it.id, name: n, old: titleOf(it)};
+    });
+  }else{
+    const f = $('#rFind').value;
+    const t = $('#rTo').value;
+    // 查找替换只对已命名的条目有意义：占位名直接跳过，避免 XZRK… 被误改
+    return list.filter(it => !stillUnnamed(it.display_name)).map(it => {
+      const cur = it.display_name || '';
+      return {id: it.id, name: f ? cur.split(f).join(t) : cur, old: titleOf(it)};
+    });
+  }
+}
+
+function renderPrev(){
+  const rs = computeRenames();
+  const box = $('#dlgPrev');
+  $('#dlgN').textContent = selected.size;
+  if(!rs.length){
+    box.innerHTML = `<div style="color:var(--muted);padding:4px 0 6px">没有可处理的条目。</div>`;
+    return;
+  }
+  const show = rs.slice(0, 8);
+  box.innerHTML = show.map(r => `
+    <div class="r">
+      <span class="old">${esc(r.old)}</span><span class="arr">→</span>
+      <span class="new ${stillUnnamed(r.name) ? 'still' : ''}">${stillUnnamed(r.name) ? '（仍为待命名）' : esc(r.name)}</span>
+    </div>`).join('') +
+    (rs.length > 8 ? `<div style="color:var(--muted);padding:4px 0 2px">… 其余 ${rs.length - 8} 项按同样规则处理</div>` : '');
+}
+
+function openRenameDlg(){
+  if(selected.size < 1) return;
+  $('#dlgN').textContent = selected.size;
+  renderPrev();
+  $('#dlgMask').classList.add('show');
+  const mode = document.querySelector('input[name=rmode]:checked').value;
+  (mode === 'tpl' ? $('#tPrefix') : $('#rFind')).focus();
+}
+
+$('#bulkRename').onclick = openRenameDlg;
+
+document.querySelectorAll('input[name=rmode]').forEach(r => r.onchange = ()=>{
+  const tpl = r.value === 'tpl';
+  $('#paneTpl').style.display = tpl ? '' : 'none';
+  $('#paneRep').style.display = tpl ? 'none' : '';
+  renderPrev();
+});
+
+['#tPrefix','#tSep','#tStart','#tPad','#tNum','#rFind','#rTo'].forEach(s=>{
+  const el = $(s);
+  el.addEventListener('input', renderPrev);
+  el.addEventListener('change', renderPrev);
+});
+
+$('#dlgCancel').onclick = ()=> $('#dlgMask').classList.remove('show');
+$('#dlgMask').onclick = e => { if(e.target === e.currentTarget) $('#dlgMask').classList.remove('show'); };
+
+$('#dlgApply').onclick = async ()=>{
+  const rs = computeRenames();
+  const valid = rs.filter(r => !stillUnnamed(r.name));
+  if(!rs.length){ toast('没有可处理的条目'); return; }
+  if(!valid.length){ toast('生成结果全为空，请先填写名称'); return; }
+  try{
+    const r = await api('/api/bulk', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ids: rs.map(x=>x.id), action:'rename',
+        renames: rs.map(x=>({id:x.id, name:x.name}))})});
+    toast(`已重命名 ${r.n} 项`);
+    $('#dlgMask').classList.remove('show');
+    selected.clear(); await load(); updateBulk();
+  }catch(e){ toast('重命名失败：' + e.message); }
+};
+
+// ---------------- 全选 / 清除 ----------------
+
+$('#selAll').onclick = ()=>{
+  selected = new Set(visibleList().map(i => i.id));
+  renderGrid(); updateBulk();
+};
+$('#selNone').onclick = ()=>{ selected.clear(); renderGrid(); updateBulk(); };
+
+async function openDetail(id){
+  currentDetail = id;
+  const it = items.find(x=>x.id===id) || await api(`/api/items/${id}`);
+  $('#dName').textContent = titleOf(it);
+  $('#dSub').textContent = `${it.category_name || '未分类'} · ${it.unit || '单位未知'} · ${fmtSize(it.byte_size)}`;
+  const big = it.thumb_rel ? bigThumb(it.thumb_rel) : '';
+  const img = $('#dImg');
+  img.onerror = ()=>{ img.onerror = null; img.src = it.thumb_rel ? `/thumb/${it.thumb_rel}` : ''; };
+  img.src = big ? `/thumb/${big}` : (it.thumb_rel ? `/thumb/${it.thumb_rel}` : '');
+  $('#dInput').value = it.display_name || '';
+  $('#dCat').innerHTML = `<option value="">未分类</option>` +
+    flatCats().map(c=>`<option value="${c.id}" ${c.id===it.category_id?'selected':''}>${esc(catPath(c))}</option>`).join('');
+  $('#dKv').innerHTML = `
+    <b>块名</b><span>${esc(it.block_name)}</span>
+    <b>图层</b><span>${esc(it.layer)}</span>
+    <b>实体数</b><span>${it.entity_count ?? '—'}</span>
+    <b>尺寸</b><span>${it.bbox_w ? it.bbox_w + ' × ' + it.bbox_h : '—'}</span>
+    <b>动态块</b><span>${it.is_dynamic ? '是' : '否'}</span>
+    <b>文件</b><span>${esc(it.rel_path)}</span>`;
+  $('#detail').classList.add('open');
+}
+
+async function load(){
+  const q = $('#q').value.trim();
+  const url = `/api/items?q=${encodeURIComponent(q)}${currentCat!==null?`&cat=${currentCat}`:''}`;
+  items = await api(url);
+  cats = await api('/api/categories');
+  window.statsData = await api('/api/stats');
+  recycleView = false;
+  $('#recGroup').style.display = 'none'; $('#normGroup').style.display = 'inline';
+  renderCats(); renderGrid(); updateBulk();
+  const s = window.statsData;
+  $('#nRecycle').textContent = s.deleted || 0;
+  $('#pathbar').textContent = `共 ${s.total} 个图块 · 待命名 ${s.unnamed}`;
+}
+
+$('#q').addEventListener('input', ()=>{ clearTimeout(window._qt); window._qt=setTimeout(load, 180); });
+
+$('#btnScan').onclick = async ()=>{
+  const b = $('#btnScan'); b.disabled = true; b.textContent = '扫描中…';
+  try{
+    const r = await api('/api/scan', {method:'POST'});
+    toast(`扫描完成：新增 ${r.ok}，重复 ${r.duplicate}，失败 ${r.error}`);
+    await load();
+  }catch(e){ toast('扫描失败：' + e.message); }
+  b.disabled = false; b.textContent = '扫描入库';
+};
+
+$('#btnOpen').onclick = async ()=>{
+  try{ await api('/api/open-inbox', {method:'POST'}); }catch(e){ toast(e.message); }
+};
+
+$('#btnThumbs').onclick = async ()=>{
+  const b = $('#btnThumbs'); b.disabled = true; b.textContent = '生成中…';
+  try{
+    const r = await api('/api/regenerate-thumbs', {method:'POST'});
+    toast(`已重新生成预览图：成功 ${r.ok}，跳过 ${r.skip}，失败 ${r.error}`);
+    await load();
+  }catch(e){ toast('生成失败：' + e.message); }
+  b.disabled = false; b.textContent = '重新生成预览图';
+};
+
+$('#dSave').onclick = async ()=>{
+  if(!currentDetail) return;
+  const name = $('#dInput').value.trim();
+  const cat = $('#dCat').value ? Number($('#dCat').value) : null;
+  try{
+    await api(`/api/items/${currentDetail}`, {
+      method:'PATCH', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({display_name: name, category_id: cat})
+    });
+    toast('已保存');
+    await load();
+    openDetail(currentDetail);
+  }catch(e){ toast('保存失败：' + e.message); }
+};
+
+$('#dClose').onclick = ()=> $('#detail').classList.remove('open');
+
+$('#dDel').onclick = async ()=>{
+  if(!currentDetail || !confirm('删除这条记录？（磁盘文件保留）')) return;
+  await api('/api/bulk', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ids:[currentDetail], action:'delete'})});
+  $('#detail').classList.remove('open'); selected.clear(); await load();
+};
+
+$('#bulkMove').onclick = async ()=>{
+  const v = $('#bulkCat').value;
+  const name = v ? cats.find(c=>c.id==v).name : '未分类';
+  await api('/api/bulk', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ids:[...selected], action:'category', category_id: v?Number(v):null, category_name:name})});
+  selected.clear(); await load(); toast('已归类');
+};
+
+$('#bulkDel').onclick = async ()=>{
+  if(!confirm(`删除 ${selected.size} 条记录？（磁盘文件保留）`)) return;
+  await api('/api/bulk', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ids:[...selected], action:'delete'})});
+  selected.clear(); await load();
+};
+
+// ---------------- 插入到 CAD ----------------
+
+async function insertIds(ids, scale=1, rotation=0){
+  try{
+    const r = await api('/api/insert', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ids, scale, rotation})});
+    if(r.mode === 'insert'){
+      const hint = r.n > 1 ? `逐个点取 ${r.n} 个插入位置` : '点取插入位置即完成';
+      toast(`已切到 CAD：${hint}（比例 ${r.scale}、旋转 ${r.rotation}°）`, 8000);
+    }else if(r.mode === 'setup'){
+      toast(`正在启动 CAD 插入小插件。首次如出现安全提示，请允许加载；随后直接在图纸上逐个点取位置（共 ${r.n} 个）`, 10000);
+    }else if(r.mode === 'xzdc'){
+      toast(`已切换到 CAD，请在图纸上逐个点取插入位置（共 ${r.queued} 个，回车=视图中心）`, 8000);
+    }else{
+      toast(`已放入待插入队列 ${r.queued} 个。${r.hint || '请打开 CAD 后输入 XZDC'}`, 8000);
+    }
+  }catch(e){ toast('插入失败：' + e.message, 6000); }
+}
+
+$('#dInsert').onclick = ()=>{
+  if(!currentDetail) return;
+  const s = parseFloat($('#dScale').value) || 1;
+  const r = parseFloat($('#dRot').value) || 0;
+  insertIds([currentDetail], s, r);
+};
+$('#bulkInsert').onclick = ()=>{
+  const s = parseFloat($('#bulkScale').value) || 1;
+  const r = parseFloat($('#bulkRot').value) || 0;
+  insertIds([...selected], s, r);
+};
+
+// ---------------- 分类：新增 ----------------
+
+$('#addCat').onclick = async ()=>{
+  const name = await askText('新建分类', '分类名称');
+  if(!name) return;
+  try{
+    await api('/api/categories', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
+    toast(`已新增分类「${name}」`);
+    await load();
+  }catch(e){ toast('新增失败：' + e.message); }
+};
+
+$('#bulkClear').onclick = ()=>{ selected.clear(); renderGrid(); updateBulk(); };
+
+// ---------------- 多选 + 回收站 + 点击空白关闭 ----------------
+$('#selMode').onclick = ()=>{
+  multiMode = !multiMode;
+  $('#selMode').classList.toggle('active', multiMode);
+  $('#multiHint').style.display = multiMode ? 'inline' : 'none';
+};
+
+async function renderRecycle(){
+  recycleView = true;
+  $('#gridbar').style.display = 'flex';
+  $('#normGroup').style.display = 'none';
+  $('#recGroup').style.display = 'inline';
+  selected.clear();
+  const list = await api('/api/deleted');
+  recycleItems = list;
+  $('#countInfo').textContent = `回收站 ${list.length} 项 · 磁盘文件保留，可恢复`;
+  $('#empty').style.display = list.length ? 'none' : 'block';
+  const g = $('#grid');
+  g.innerHTML = list.map(it=>`
+    <div class="card ${selected.has(it.id)?'sel':''}" data-id="${it.id}">
+      <div class="imgbox">${it.thumb_rel
+        ? `<img loading="lazy" src="/thumb/${it.thumb_rel}" alt="">`
+        : `<span style="color:#98a2b3;font-size:12px">无预览</span>`}</div>
+      <div class="meta">
+        <div class="name" title="${esc(titleOf(it))}">${esc(titleOf(it))}</div>
+        <div class="sub"><span>${it.category_name || '未分类'}</span><span>${it.unit || ''}</span></div>
+        <button class="restore">恢复</button>
+      </div>
+    </div>`).join('');
+  g.querySelectorAll('.card').forEach(el=>{
+    el.onclick = e => {
+      if(e.target.closest('.restore')){ restoreIds([Number(el.dataset.id)]); return; }
+      const id = Number(el.dataset.id);
+      selected.has(id) ? selected.delete(id) : selected.add(id);
+      el.classList.toggle('sel', selected.has(id));
+      $('#countInfo').textContent = `回收站 ${recycleItems.length} 项 · 已选 ${selected.size} 项`;
+    };
+    el.onmouseenter = ev => { const it = recycleItems.find(x=>x.id===Number(el.dataset.id)); if(it) showHover(it, ev.clientX, ev.clientY); };
+    el.onmousemove = ev => positionHover(ev.clientX, ev.clientY);
+    el.onmouseleave = hideHover;
+  });
+}
+
+async function restoreIds(ids){
+  try{
+    await api('/api/recycle', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ids, action:'restore'})});
+    toast(`已恢复 ${ids.length} 条记录`);
+  }catch(e){ toast('恢复失败：' + e.message); }
+  await refreshRecycle();
+}
+
+async function refreshRecycle(){
+  await renderRecycle();
+  window.statsData = await api('/api/stats');
+  $('#nRecycle').textContent = window.statsData.deleted || 0;
+}
+
+$('#recRestore').onclick = ()=>{ if(selected.size) restoreIds([...selected]); };
+$('#recPurge').onclick = async ()=>{
+  if(!selected.size || !confirm(`彻底删除 ${selected.size} 条记录？（磁盘文件仍保留，无法再恢复）`)) return;
+  try{
+    await api('/api/recycle', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ids:[...selected], action:'purge'})});
+    toast('已彻底删除');
+  }catch(e){ toast('操作失败：' + e.message); }
+  await refreshRecycle();
+};
+$('#recBack').onclick = async ()=>{ selected.clear(); await load(); };
+$('#catRecycle').onclick = ()=>{ if(!recycleView) renderRecycle(); };
+
+// 单击左侧空白区域关闭详情（快速查看其他大样）
+$('main').addEventListener('click', e=>{
+  if($('#detail').classList.contains('open') && !e.target.closest('.card')){
+    $('#detail').classList.remove('open');
+  }
+});
+
+
+document.addEventListener('keydown', e=>{
+  if(e.key === 'Escape'){
+    if($('#askMask').classList.contains('show')){ $('#askMask').classList.remove('show'); return; }
+    if($('#dlgMask').classList.contains('show')){ $('#dlgMask').classList.remove('show'); return; }
+    selected.clear(); renderGrid(); updateBulk(); $('#detail').classList.remove('open');
+  }
+});
+
+// 拖文件进窗口 -> 直接进库
+document.addEventListener('dragover', e=>{ e.preventDefault(); });
+document.addEventListener('drop', async e=>{
+  e.preventDefault();
+  if(!e.dataTransfer.files.length) return;
+  const fd = new FormData();
+  for(const f of e.dataTransfer.files) fd.append('files', f);
+  const r = await api('/api/upload', {method:'POST', body:fd});
+  toast(`已放入入库目录 ${r.n} 个文件，2 秒后自动入库`);
+  setTimeout(load, 3000);
+});
+
+// 入库事件轮询
+let lastEventTs = '';
+setInterval(async ()=>{
+  try{
+    const evs = await api('/api/events');
+    if(!evs.length) return;
+    const e = evs[0];
+    const sig = e.ts + e.msg + (e.file || '');
+    if(sig === lastEventTs) return;
+    lastEventTs = sig;
+    if(e.type === 'ingest'){
+      if(e.status === 'ok'){ toast(`已入库：${e.file}`); load(); }
+      else if(e.status === 'duplicate'){ toast(`重复，已跳过：${e.file}`); }
+      else if(e.status === 'error'){ toast(`入库失败：${e.file} — ${e.reason || e.note || ''}`, 5000); }
+    }else if(e.type === 'engine'){
+      toast(e.msg, 4000);
+    }
+  }catch(_){}
+}, 1500);
+
+load();
+</script>
+</body>
+</html>
