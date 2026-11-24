@@ -844,16 +844,8 @@ async function insertIds(ids, scale=1, rotation=0){
   try{
     const r = await api('/api/insert', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ids, scale, rotation})});
-    if(r.mode === 'insert'){
-      const hint = r.n > 1 ? `逐个点取 ${r.n} 个插入位置` : '点取插入位置即完成';
-      toast(`已切到 CAD：${hint}（比例 ${r.scale}、旋转 ${r.rotation}°）`, 8000);
-    }else if(r.mode === 'setup'){
-      toast(`正在启动 CAD 插入小插件。首次如出现安全提示，请允许加载；随后直接在图纸上逐个点取位置（共 ${r.n} 个）`, 10000);
-    }else if(r.mode === 'xzdc'){
-      toast(`已切换到 CAD，请在图纸上逐个点取插入位置（共 ${r.queued} 个，回车=视图中心）`, 8000);
-    }else{
-      toast(`已放入待插入队列 ${r.queued} 个。${r.hint || '请打开 CAD 后输入 XZDC'}`, 8000);
-    }
+    const hint = r.n > 1 ? `逐个点 ${r.n} 个位置` : '点一下位置就落块';
+    toast(`已切到 CAD：${hint}（比例 ${r.scale}、旋转 ${r.rotation}°）`, 6000);
   }catch(e){ toast('插入失败：' + e.message, 6000); }
 }
 

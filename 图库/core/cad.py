@@ -4,7 +4,8 @@
 保真度 100%（图层/线型/文字样式/动态块与手工另存一致），且不是"额外装一个软件"。
 LibreDWG 只在机器上没有 AutoCAD 时才考虑，见计划文档 2.5。
 
-另含 COM 插入：把库里的块一键插入正在运行的 AutoCAD 当前图纸。
+另含插入：切到用户的 AutoCAD 桌面，把 (command "_.insert" ...) 直接打进命令行，
+点一下位置即落块（与理正图库手感一致）。
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -124,228 +126,6 @@ def dwg_to_dxf(exe: Path, dwg: Path, out_dxf: Path, timeout: int = 180) -> tuple
                 pass
 
 
-# ---------------- 插入到 AutoCAD（COM / ActiveX） ----------------
-
-_ILLEGAL = '\\/:*?"<>|'
-
-
-def _safe_name(name: str) -> str:
-    """显示名转合法文件名：去掉路径非法字符，截断到 60 字。"""
-    s = "".join(ch for ch in (name or "").strip() if ch not in _ILLEGAL)
-    return s.strip(" .")[:60]
-
-
-def _stage(ins_dir: Path, src: Path, name: str) -> Path:
-    """复制到 data/tmp/insert/<显示名>.<ext>。
-
-    为什么复制再插入：INSERT 一个图形文件时，块名取的是文件名。
-    库里文件是哈希命名，直接插会让用户图纸里全是哈希块名；
-    用显示名命名副本，插进去的块名就是「框架梁-001」这种可读名字。
-    """
-    dst = ins_dir / f"{name}{src.suffix.lower()}"
-    shutil.copy2(src, dst)
-    return dst
-
-
-def _dxf_2007(dxf: Path, out: Path) -> Path | None:
-    """ezdxf 降版到 DXF 2007（AC1021），给 2014~2017 用。"""
-    try:
-        import ezdxf
-        doc = ezdxf.readfile(str(dxf))
-        doc.saveas(str(out), dxfversion="AC1021")
-        return out
-    except Exception:
-        return None
-
-
-def _make_compat(src: Path, exe: Path | None, ins_dir: Path, name: str) -> Path | None:
-    """生成一份 DXF 2007 副本：DWG 先经 accoreconsole 转 DXF 再降版。"""
-    dxf = src
-    if src.suffix.lower() == ".dwg":
-        if exe is None:
-            return None
-        out = ins_dir / f"{name}_conv.dxf"
-        ok, _ = dwg_to_dxf(exe, src, out)
-        if not ok:
-            return None
-        dxf = out
-    return _dxf_2007(dxf, ins_dir / f"{name}_2007.dxf")
-
-
-def _acad_progid_candidates() -> list[str]:
-    """注册表里发现 AutoCAD.Application* ProgID，版本高的在前。
-
-    多版本共存时通用 ProgID 不一定指向正在运行的那个版本，逐个试。
-    """
-    cands = ["AutoCAD.Application"]
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "") as k:
-            i = 0
-            while True:
-                try:
-                    name = winreg.EnumKey(k, i)
-                except OSError:
-                    break
-                i += 1
-                if name.startswith("AutoCAD.Application."):
-                    try:
-                        winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, name + r"\CLSID")
-                    except OSError:
-                        continue  # 没有 CLSID 的 ProgID 连不上，直接跳过
-                    cands.append(name)
-    except Exception:
-        pass
-    def ver(p: str):
-        try:
-            return tuple(int(x) for x in p.rsplit(".", 2)[-2:])
-        except Exception:
-            return (0, 0)
-    return sorted(set(cands), key=ver, reverse=True)
-
-
-def _attach_acad():
-    """连上正在运行的 AutoCAD，失败返回 None。
-
-    走 GetActiveObject（ROT）。个别机器上 AutoCAD 不往 ROT 注册自己
-    （本机 2026 实测：所有 ProgID 都 MK_E_UNAVAILABLE），此时靠
-    queue_for_insert + CAD 端 xzdc 命令兜底，见 insert 流程。
-    """
-    import win32com.client
-
-    for progid in _acad_progid_candidates():
-        try:
-            return win32com.client.GetActiveObject(progid)
-        except Exception:
-            continue
-    return None
-
-
-def queue_for_insert(items: list[dict]) -> dict:
-    """COM 连不上时的兜底：把块放进 <入库目录>\\待插入\\，CAD 端输 xzdc 拉取。
-
-    items: [{path, name}]，同显示名直接覆盖（内容不会变，文件不可变是契约）。
-    """
-    inbox = config.inbox_path()
-    qdir = inbox / "待插入"
-    qdir.mkdir(parents=True, exist_ok=True)
-    names: list[str] = []
-    for it in items:
-        src = Path(it["path"])
-        name = _safe_name(it.get("name")) or src.stem
-        dst = qdir / f"{name}{src.suffix.lower()}"
-        shutil.copy2(src, dst)
-        names.append(name)
-    return {"ok": True, "queued": len(names), "names": names,
-            "queue_dir": str(qdir)}
-
-
-def insert_to_cad(items: list[dict], accoreconsole_exe: Path | None = None) -> dict:
-    """把图块插入到正在运行的 AutoCAD 当前图纸。
-
-    items: [{path: 库内文件绝对路径, name: 显示名, w: bbox宽}]
-    插入位置：当前视图中心（UCS→WCS 换算）；多个沿 UCS +X 依次排开。
-    返回 {ok, n, names, fails, doc} 或 {ok: False, error}。
-    """
-    try:
-        import pythoncom
-        import win32com.client
-    except ImportError:
-        return {"ok": False, "error": "缺少 pywin32 组件"}
-
-    try:
-        pythoncom.CoInitialize()  # Flask 是 threaded 的，每个线程都要初始化 COM
-    except Exception:
-        pass
-    try:
-        acad = _attach_acad()
-        if acad is None:
-            return {"ok": False, "error": "未连上正在运行的 AutoCAD",
-                    "com_failed": True}
-        doc = getattr(acad, "ActiveDocument", None)
-        if doc is None:
-            return {"ok": False, "error": "AutoCAD 里没有打开的图纸，请先新建或打开一张。"}
-
-        # 当前视图中心（UCS 坐标）换算成 WCS，作为插入基准点
-        xd = (1.0, 0.0, 0.0)
-        base = (0.0, 0.0, 0.0)
-        try:
-            ctr = doc.GetVariable("VIEWCTR")
-            org = doc.GetVariable("UCSORG")
-            xd = tuple(float(v) for v in doc.GetVariable("UCSXDIR"))
-            yd = tuple(float(v) for v in doc.GetVariable("UCSYDIR"))
-            cx, cy = float(ctr[0]), float(ctr[1])
-            base = (float(org[0]) + cx * xd[0] + cy * yd[0],
-                    float(org[1]) + cx * xd[1] + cy * yd[1],
-                    float(org[2]) + cx * xd[2] + cy * yd[2])
-        except Exception:
-            pass
-
-        # 插到当前空间：模型空间还是图纸空间
-        try:
-            sp = doc.ModelSpace if doc.ActiveLayout.ModelType else doc.PaperSpace
-        except Exception:
-            sp = doc.ModelSpace
-
-        ins_dir = config.TMP / "insert"
-        ins_dir.mkdir(parents=True, exist_ok=True)
-
-        names: list[str] = []
-        fails: list[str] = []
-        x_off = 0.0
-        for it in items:
-            src = Path(it["path"])
-            name = _safe_name(it.get("name")) or src.stem
-            w = float(it.get("w") or 0)
-            pt = (base[0] + x_off * xd[0], base[1] + x_off * xd[1],
-                  base[2] + x_off * xd[2])
-            x_off += w * 1.2 if w > 0 else 0.0
-            try:
-                dst = _stage(ins_dir, src, name)
-            except OSError as e:
-                fails.append(f"{name}：复制失败 {e}")
-                continue
-            err: Exception | None = None
-            for attempt_path in (dst, _make_compat(dst, accoreconsole_exe, ins_dir, name)):
-                if attempt_path is None:
-                    continue
-                try:
-                    sp.InsertBlock(pt, str(attempt_path), 1.0, 1.0, 1.0, 0.0)
-                    err = None
-                    break
-                except Exception as e:  # noqa: BLE001
-                    err = e
-            if err is None:
-                names.append(name)
-            else:
-                fails.append(f"{name}：{_friendly_com_error(err)}")
-
-        # 把 CAD 窗口提到最前，用户立刻看到插入结果
-        try:
-            acad.Visible = True
-            import win32gui
-            win32gui.SetForegroundWindow(int(acad.HWND))
-        except Exception:
-            pass
-
-        return {"ok": True, "n": len(names), "names": names, "fails": fails,
-                "doc": getattr(doc, "Name", "")}
-    finally:
-        try:
-            pythoncom.CoUninitialize()
-        except Exception:
-            pass
-
-
-def _friendly_com_error(err: Exception) -> str:
-    s = str(err)
-    if "0x8004" in s or "eFileAccessErr" in s or "open" in s.lower():
-        return "图纸当前被占用（正在执行别的命令？请回车或 Esc 后重试）"
-    if "version" in s.lower() or "cannot" in s.lower():
-        return "文件版本不被当前 CAD 支持"
-    return s[:120]
-
-
 # ---------------- 切到 CAD 窗口并发送命令 ----------------
 #
 # 背景：本机 AutoCAD 2026 不往 ROT 注册（GetActiveObject 全灭，Dispatch 会另起
@@ -435,28 +215,130 @@ def _exe_of_window(hwnd: int) -> str:
         return ""
 
 
+# ---------------- 找到「用户真正在用的那个桌面」 ----------------
+#
+# 图库服务可能被别的账户/沙箱启动，那时默认桌面是独立的一个
+# （CodexSandboxDesktop-… 之类），EnumWindows 只能看到自己启动的窗口，
+# 你的 AutoCAD 窗口一个都看不见——表现就是「明明开着 CAD，却提示未找到」。
+# 修复：先打开交互桌面 WinSta0\Default，把操作线程切过去，
+# 之后枚举窗口、激活、发送按键都在你真实桌面上进行。
+
+_WINSTA_ALL = 0x037F
+_DESKTOP_ALL = 0x01FF
+_UOI_NAME = 2
+
+
+def _desk_name(handle: int) -> str:
+    """桌面/窗口站的名字（WinAPI 要显式声明 argtypes，否则 64 位下拿不到）。"""
+    need = wintypes.DWORD(0)
+    u32 = ctypes.windll.user32
+    fn = u32.GetUserObjectInformationW
+    fn.restype = wintypes.BOOL
+    fn.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                   wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    fn(wintypes.HANDLE(handle), _UOI_NAME, None, 0, ctypes.byref(need))
+    if need.value <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(need.value // 2 + 2)
+    if not fn(wintypes.HANDLE(handle), _UOI_NAME, ctypes.cast(buf, ctypes.c_void_p),
+              need, ctypes.byref(need)):
+        return ""
+    return buf.value
+
+
+def _current_desktop_name() -> str:
+    u32 = ctypes.windll.user32
+    return _desk_name(u32.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId()))
+
+
+def _open_interactive_desktop():
+    """打开 WinSta0(交互窗口站) 的 Default 桌面。成功返回 (winsta, desk)，否则 (None, None)。"""
+    u32 = ctypes.windll.user32
+    u32.OpenWindowStationW.restype = wintypes.HANDLE
+    u32.OpenDesktopW.restype = wintypes.HANDLE
+    hws = u32.OpenWindowStationW("WinSta0", False, _WINSTA_ALL)
+    if not hws:
+        return None, None
+    hdesk = u32.OpenDesktopW("Default", 0, False, _DESKTOP_ALL)
+    if not hdesk:
+        u32.CloseWindowStation(hws)
+        return None, None
+    return hws, hdesk
+
+
+_DESK_LOCK = threading.Lock()
+
+
+def _run_on_user_desktop(fn, *args, **kwargs):
+    """在「你正在用的桌面」(WinSta0 Default) 上执行 fn。
+
+    必须在独立线程里做：SetThreadDesktop 会永久改变该线程的桌面，
+    Flask 的服务线程不能被这么改。调用方线程也碰不到你的 CAD——
+    桌面/账户不同的时候，EnumWindows 看不到你的窗口，SendInput 会被静默丢弃。
+    """
+    box: dict = {}
+
+    def _worker():
+        u32 = ctypes.windll.user32
+        hws, hdesk = _open_interactive_desktop()
+        try:
+            if hdesk:
+                u32.SetThreadDesktop(hdesk)
+            box["out"] = fn(*args, **kwargs)
+        except Exception as e:  # noqa: BLE001
+            box["out"] = {"_error": f"{type(e).__name__}: {e}"}
+        finally:
+            if hdesk:
+                u32.CloseDesktop(hdesk)
+            if hws:
+                u32.CloseWindowStation(hws)
+
+    with _DESK_LOCK:
+        t = threading.Thread(target=_worker, name="tuku-cad-desk", daemon=True)
+        t.start()
+        t.join(40)
+    if t.is_alive():
+        return {"_error": "操作超时（40 秒），CAD 可能正忙或弹着对话框"}
+    return box.get("out", {"_error": "未知错误"})
+
+
+# 这些窗也是 acad.exe 的，但不是画图的主窗口，插命令打进去等于白打。
+_NOT_MAIN_WINDOW = ("文本窗口", "Text Window", "命令行", "Command Line")
+
+
 def find_cad_windows() -> list[tuple[int, str]]:
-    """找 AutoCAD 主窗口（acad.exe、可见、标题含 AutoCAD），按面积从大到小。"""
+    """找 AutoCAD 主窗口（acad.exe、可见、非工具窗），按面积从大到小。
+
+    不强制标题含 "AutoCAD"：探索者/天正等二次开发版的标题被改过，
+    只认进程名 + 可见 + 非工具窗更宽松；再排除文本窗口/命令行这类附属窗。
+    """
     try:
-        import win32con
         import win32gui
     except ImportError:
+        print("[cad] 缺少 pywin32（win32gui），无法查找 CAD 窗口", flush=True)
         return []
     out: list[tuple[int, str, int]] = []
+    gwl_exstyle = -20          # GWL_EXSTYLE
+    ws_ex_toolwindow = 0x00000080
 
     def cb(hwnd, _):
         try:
             if not win32gui.IsWindowVisible(hwnd):
                 return
             title = win32gui.GetWindowText(hwnd) or ""
-            if "AutoCAD" not in title:
+            if not title:            # 阴影/辅助窗口没有标题，不是画图主窗口
                 return
-            if win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOOLWINDOW:
+            if any(k in title for k in _NOT_MAIN_WINDOW):
+                return
+            if win32gui.GetWindowLong(hwnd, gwl_exstyle) & ws_ex_toolwindow:
                 return
             if not _exe_of_window(hwnd).endswith("acad.exe"):
                 return
             l, t, r, b = win32gui.GetWindowRect(hwnd)
-            out.append((hwnd, title, max(0, r - l) * max(0, b - t)))
+            area = max(0, r - l) * max(0, b - t)
+            if area < 300 * 200:  # 太小的多半是浮动小窗，排除
+                return
+            out.append((hwnd, title, area))
         except Exception:
             return
 
@@ -471,144 +353,374 @@ def find_cad_windows() -> list[tuple[int, str]]:
     return [(h, t) for h, t, _ in out]
 
 
-def _force_foreground(hwnd: int) -> None:
-    """把后台窗口提到前台：AttachThreadInput 方案。
+def _click_titlebar(hwnd: int) -> bool:
+    """在窗口标题栏上点一下把它激活（点完把鼠标放回原处）。
 
-    不用「按 Alt 骗过限制」的老办法——Alt 会触发 AutoCAD Ribbon 的
-    快捷键提示，视觉上就是界面闪一下。
+    最接近「用户亲手点一下」：系统拒绝程序发起的 SetForegroundWindow 时，
+    一次真实点击仍能把窗口带到前台。
+
+    安全红线：只点标题栏，绝不点绘图区。窗口最大化后标题栏可能只露出几像素
+    甚至跑到屏幕外，这时宁可不点（返回 False，由调用方提示用户手动点），
+    否则一下点到图面上会多出一个点、甚至选中/移动图元。
+    """
+    import win32gui
+
+    u32 = ctypes.windll.user32
+    l, t, r, b = win32gui.GetWindowRect(hwnd)
+    if r <= l or b <= t:
+        return False
+
+    try:
+        client_top = win32gui.ClientToScreen(hwnd, (0, 0))[1]
+    except Exception:
+        return False
+    title_h = client_top - t
+    if title_h < 12:            # 标题栏没露出来（常见于最大化），不冒险
+        return False
+
+    x = (l + r) // 2
+    y = t + max(4, title_h // 2)
+    if y >= client_top:         # 再兜一次底：确保落在客户区之上
+        return False
+
+    sw, sh = u32.GetSystemMetrics(0), u32.GetSystemMetrics(1)
+    if sw <= 0 or sh <= 0:
+        return False
+    ax = int((x + 0.5) * 65535 / sw)
+    ay = int((y + 0.5) * 65535 / sh)
+
+    class _POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    prev = _POINT()
+    u32.GetCursorPos(ctypes.byref(prev))
+    u32.mouse_event(0x8001, ax, ay, 0, 0)   # MOVE | ABSOLUTE
+    time.sleep(0.06)
+    u32.mouse_event(0x0002, 0, 0, 0, 0)     # LEFTDOWN
+    time.sleep(0.04)
+    u32.mouse_event(0x0004, 0, 0, 0, 0)     # LEFTUP
+    time.sleep(0.12)
+    u32.SetCursorPos(prev.x, prev.y)        # 鼠标挪回原处，不干扰用户
+    return True
+
+
+def _is_maximized(hwnd: int) -> bool:
+    """窗口是不是最大化（最大化后标题栏会被挤到屏幕外，点不到）。"""
+    try:
+        import win32gui
+
+        wp = win32gui.GetWindowPlacement(hwnd)
+        return wp[1] == 3      # SW_SHOWMAXIMIZED
+    except Exception:
+        return False
+
+
+def _force_foreground(hwnd: int) -> bool:
+    """把后台窗口提到前台，成功返回 True。
+
+    手段按顺序试，全都不用「按 Alt 骗过限制」的老办法——
+    Alt 会触发 AutoCAD Ribbon 的快捷键提示，视觉上就是界面闪一下。
     """
     import win32gui
     import win32process
 
-    cur = ctypes.windll.kernel32.GetCurrentThreadId()
-    fg = win32gui.GetForegroundWindow()
     u32 = ctypes.windll.user32
+    u32.SetForegroundWindow.restype = ctypes.c_int
+    cur = ctypes.windll.kernel32.GetCurrentThreadId()
+
+    def focused() -> bool:
+        return win32gui.GetForegroundWindow() == hwnd
+
+    # ① 附加到前台线程（和 CAD 线程）后 SetForegroundWindow —— 最正规的一条
     attached: list[int] = []
-    for wnd in {fg, hwnd} - {0, None}:
-        tid = win32process.GetWindowThreadProcessId(wnd)[0]
-        if tid and tid != cur and u32.AttachThreadInput(cur, tid, True):
-            attached.append(tid)
+    for wnd in {win32gui.GetForegroundWindow(), hwnd} - {0, None}:
+        try:
+            tid = win32process.GetWindowThreadProcessId(wnd)[0]
+            if tid and tid != cur and u32.AttachThreadInput(cur, tid, True):
+                attached.append(tid)
+        except Exception:
+            continue
     try:
         try:
             win32gui.BringWindowToTop(hwnd)
         except Exception:
             pass
         try:
-            win32gui.SetActiveWindow(hwnd)
+            u32.SetForegroundWindow(hwnd)
         except Exception:
             pass
-        win32gui.SetForegroundWindow(hwnd)
     finally:
         for tid in attached:
-            u32.AttachThreadInput(cur, tid, False)
+            try:
+                u32.AttachThreadInput(cur, tid, False)
+            except Exception:
+                pass
+    for _ in range(4):
+        if focused():
+            return True
+        time.sleep(0.12)
+
+    # ② 点一下标题栏（等于用户亲手点窗口）。最大化时标题栏在屏幕外，
+    #    先还原、点完再最大化回去，用户看到的只是窗口闪一下。
+    was_max = _is_maximized(hwnd)
+    if was_max:
+        try:
+            win32gui.ShowWindow(hwnd, 9)   # SW_RESTORE
+            time.sleep(0.35)
+        except Exception:
+            was_max = False
+    clicked = False
+    try:
+        clicked = _click_titlebar(hwnd)
+    except Exception:
+        clicked = False
+    if clicked:
+        for _ in range(6):
+            if focused():
+                break
+            time.sleep(0.12)
+    if was_max:
+        try:
+            win32gui.ShowWindow(hwnd, 3)   # SW_MAXIMIZE，恢复原样
+            time.sleep(0.2)
+        except Exception:
+            pass
+    if focused():
+        return True
+
+    # ③ 置顶一下再取消，把窗口带到最前
+    try:
+        win32gui.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002)
+        time.sleep(0.1)
+        win32gui.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002)
+    except Exception:
+        pass
+    for _ in range(4):
+        if focused():
+            return True
+        time.sleep(0.12)
+    return False
+
+
+def _activate_once(retries: int = 3) -> tuple[bool, int, str]:
+    """在当前线程所在桌面上把 CAD 提到前台，并确认真的拿到了焦点。
+
+    返回 (成功, hwnd, 标题)。找不到窗口时 hwnd 为 0；
+    找到窗口但抢不到焦点时，hwnd 非 0、成功为 False —— 调用方据此提示用户，
+    绝不能「以为激活成功就打字」：焦点在别的窗口上时，命令会打错地方。
+
+    刚切到用户桌面时 EnumWindows 偶尔会短暂返回空（窗口正在刷新），
+    所以找不到就重试几次，避免误报「未检测到 CAD」。
+    """
+    wins: list[tuple[int, str]] = []
+    for attempt in range(max(1, retries)):
+        wins = find_cad_windows()
+        if wins:
+            break
+        if attempt + 1 < retries:
+            time.sleep(0.35)
+    if not wins:
+        return False, 0, ""
+    import win32gui
+
+    sw_restore = 9
+    hwnd, title = wins[0]
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, sw_restore)
+            time.sleep(0.25)
+        if win32gui.GetForegroundWindow() == hwnd:
+            return True, hwnd, title
+        if _force_foreground(hwnd):
+            time.sleep(0.2)  # 等窗口真正拿到焦点
+            return True, hwnd, title
+    except Exception as e:  # noqa: BLE001
+        print(f"[cad] 激活 CAD 窗口失败: {type(e).__name__}: {e}", flush=True)
+    return False, hwnd, title
+
+
+def _focused_on(hwnd: int) -> bool:
+    """前台窗口是不是 CAD（或它的子窗口）。"""
+    try:
+        import win32gui
+
+        fg = win32gui.GetForegroundWindow()
+        if fg == hwnd:
+            return True
+        return win32gui.GetAncestor(fg, 2) == hwnd  # GA_ROOT
+    except Exception:
+        return False
 
 
 def activate_cad() -> tuple[bool, str]:
     """把 AutoCAD 主窗口提到前台（已经在前台就什么都不做）。返回 (成功, 窗口标题)。"""
-    wins = find_cad_windows()
-    if not wins:
+    ok, _hwnd, title = _run_on_user_desktop(_activate_once)
+    if not isinstance(ok, bool):
         return False, ""
-    import win32con
-    import win32gui
-
-    hwnd, title = wins[0]
-    try:
-        if win32gui.IsIconic(hwnd):
-            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        if win32gui.GetForegroundWindow() != hwnd:
-            _force_foreground(hwnd)
-    except Exception:
-        return False, title
-    time.sleep(0.35)  # 等窗口真正拿到焦点
-    return True, title
+    return ok, title
 
 
-def xzdc_load_expr() -> str:
-    """(load "...xzrk.lsp") 表达式：先重载脚本，保证 CAD 里一定有 XZDC 命令。
-
-    路径要同时兼容两种布局：开发版在 <项目根>/原型（BASE=图库），
-    打包版在 <exe目录>/原型（BASE=exe目录）。两个候选都试，找到就用。
-    """
-    for base in (config.BASE / "原型", config.BASE.parent / "原型"):
-        lsp = base / "xzrk.lsp"
-        if lsp.exists():
-            return f'(load "{str(lsp).replace(chr(92), "/")}")'
-    return ""
-
-
-def send_insert_command() -> dict:
-    """切到 CAD，先 Esc 清空命令行，再发送「加载脚本 + 执行 XZDC」。
-
-    用一行 (progn (load ...) (c:XZDC)) 而不是分两条命令：
-    如果 CAD 弹出安全确认框（SECURELOAD），它只会拦住这一次回车，
-    用户点掉对话框后表达式继续执行，不会有后续按键被对话框吃掉。
-
-    现在仅作为批量插入的备用通道；单个插入走 paste_to_cad（剪贴板+Ctrl+V，
-    不依赖 lsp），见下。
-    """
-    ok, title = activate_cad()
-    if not ok:
-        return {"ok": False, "error": "未检测到正在运行的 AutoCAD 窗口"}
-    _press(_VK_ESCAPE)
-    time.sleep(0.12)
-    _press(_VK_ESCAPE)
-    time.sleep(0.2)
-    expr = xzdc_load_expr()
-    line = f"(progn {expr} (c:XZDC))" if expr else "XZDC"
-    type_text(line)
-    _press(_VK_RETURN)
-    return {"ok": True, "doc": title}
-
-
-# ---------------- 插入主方案：命令行发 INSERT（理正模式，不需要 lsp） ----------------
-#
-# 参照理正图库的做法：向命令行发送 (command "_.insert" "块名=路径")，
-# 之后是 CAD 原生交互——点取插入点 → X 比例 → Y 比例（回车=默认 1）。
-# "块名=路径" 语法让插入的块用显示名，不需要哈希名副本文件。
-# 多选批量时多条命令不能连发（插入点提示会把后续字符当坐标吃掉），
-# 走 XZDC 队列循环（send_insert_command）。
-
+# "块名=路径" 语法让插入的块用显示名；'=' 不能出现在块名里。
 _BLOCK_ILLEGAL = '\\/:*?"<>|='
 
 
 def _stage_short(src: Path) -> Path:
-    """复制到短 ASCII 暂存路径（%TEMP%/tuku_insert/t<毫秒>.dwg）。
+    """把块文件复制到短的 ASCII 暂存路径，返回副本路径。
 
-    用短暂存把 -INSERT 命令长度从 130+ 压到 ~60，减少逐字输入时的命令行闪动；
-    顺手清掉 2 小时前的旧暂存，避免堆积。
+    名字由内容指纹决定（`tuku/TK_a1b2c3d4.dwg`），三个好处：
+    - 全 ASCII、短：命令行逐字输入不会踩中文/转义、也不怕路径太长；
+    - 同一块反复插入落到同一个文件 → AutoCAD 复用同一个块定义，
+      不会在图纸里堆一堆「块1、块2」；
+    - 块名稳定可读（TK_xxxxxxxx），不是随机的 s123456。
+
+    扩展名必须保留：库里有 .dxf 和 .dwg 两种，统一改 .dwg 会让 DXF 插不进去。
     """
-    d = Path(tempfile.gettempdir()) / "tuku_insert"
-    d.mkdir(parents=True, exist_ok=True)
-    dst = d / f"t{int(time.time() * 1000)}.dwg"
-    shutil.copy2(src, dst)
+    import hashlib
+
+    suffix = src.suffix.lower() or ".dwg"
+    digest = hashlib.sha256()
+    with open(src, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    name = f"TK_{digest.hexdigest()[:8]}"
+
+    pub = Path(tempfile.gettempdir()) / "tuku"
     try:
-        cutoff = time.time() - 7200
-        for f in d.glob("t*.dwg"):
-            if f.stat().st_mtime < cutoff:
+        pub.mkdir(parents=True, exist_ok=True)
+        probe = pub / ".w"
+        probe.write_bytes(b"1")
+        probe.unlink(missing_ok=True)
+        dst = pub / f"{name}{suffix}"
+        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+            shutil.copy2(src, dst)
+    except OSError:
+        d = config.TMP / "stage"
+        d.mkdir(parents=True, exist_ok=True)
+        dst = d / f"{name}{suffix}"
+        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+            shutil.copy2(src, dst)
+
+    try:
+        cutoff = time.time() - 24 * 3600
+        for f in dst.parent.glob("TK_*"):
+            if f != dst and f.stat().st_mtime < cutoff:
                 f.unlink(missing_ok=True)
     except Exception:
         pass
     return dst
 
 
-def insert_via_command(item: dict, scale: float = 1.0, rotation: float = 0.0) -> dict:
-    """理正式插入单个块：激活 CAD → 发 -INSERT，点基点后按 scale/rotation 直接完成。
+def _no_cad_hint() -> str:
+    """找不到 CAD 时说清楚下一步该做什么，而不是干巴巴一句「未检测到」。"""
+    try:
+        import subprocess
 
-    用 -INSERT（不是 INSERT）+ pause + 预设参数：点完插入点不再提示 X/Y 比例
-    和旋转，直接按给定值落块（默认 1:1、0°）。改比例/旋转在网页输入框里做，
-    不引入 lsp，也不打断「点基点即完成」的高效流程。
+        out = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq acad.exe", "/NH"],
+            capture_output=True, text=True, timeout=6,
+            creationflags=_NO_WINDOW,
+        ).stdout or ""
+    except Exception:  # noqa: BLE001
+        out = ""
+    if "acad.exe" in out.lower():
+        return ("检测到 AutoCAD 进程，但没有可插入的图纸窗口。"
+                "请在 CAD 里打开或新建一张图纸（不要在启动画面/欢迎页），再点一次插入。")
+    return ("没有检测到正在运行的 AutoCAD。请先打开 AutoCAD 并载入一张图纸，再点一次插入。")
+
+
+def _send_expr(expr: str) -> dict:
+    """把一段 AutoLISP 表达式直接打到 CAD 命令行（不走 .scr）。
+
+    为什么不用脚本：AutoCAD 2026 在 .scr 里执行 (command "_.insert" ...)
+    会报「调用(*push-error-using-command*)前无法从 *error* 调用(command)」，
+    命令根本不会执行；而同样的表达式直接在命令行里跑完全正常。
+    所以这里跟理正一样，只发一段表达式，其余交互交给 CAD。
     """
-    ok, title = activate_cad()
-    if not ok:
-        return {"ok": False, "error": "未检测到正在运行的 AutoCAD 窗口"}
+    def _once() -> dict:
+        ok, hwnd, title = _activate_once()
+        if not ok:
+            if hwnd:
+                return {"ok": False,
+                        "error": "CAD 窗口找到了，但没法把它切到最前。"
+                                 "请手动点一下 AutoCAD 窗口，再点一次插入。"}
+            return {"ok": False, "error": _no_cad_hint()}
+        _press(_VK_ESCAPE)
+        time.sleep(0.3)
+        _press(_VK_ESCAPE)
+        time.sleep(0.3)
+        if not _focused_on(hwnd):
+            # 焦点被抢走了：这时候打字会打到别处，宁可不发
+            return {"ok": False,
+                    "error": "CAD 没拿到输入焦点，为避免把命令打到别处，这次没发。请手动点一下 AutoCAD 窗口，再点一次插入。"}
+        type_text(expr, 0.004)
+        time.sleep(0.2)
+        _press(_VK_RETURN)
+        return {"ok": True, "doc": title, "mode": "type"}
+
+    out = _run_on_user_desktop(_once)
+    if not isinstance(out, dict):
+        return {"ok": False, "error": "CAD 操作没有返回结果"}
+    if out.get("_error"):
+        return {"ok": False, "error": f"无法操作 CAD：{out['_error']}"}
+    return out
+
+
+def insert_via_command(item: dict, scale: float = 1.0, rotation: float = 0.0) -> dict:
+    """插入单个块：点一下位置就落块，比例/旋转用面板里的值。
+
+    表达式结构（实测可用）：
+        (command "_.insert" "路径" pause 比例 比例 旋转)
+    pause 让 CAD 等你点插入点；之后比例和旋转直接取给好的值，
+    不再追问，所以点完就落块 —— 和理正图库的手感一致。
+
+    两个坑，都踩过：
+    - 不能写成 "块名=路径"：库里多数图块的内部块名与文件名相同，
+      AutoCAD 会判定「XXX 参照本身」，命令直接失败。
+    - 不能把这段放进 .scr 脚本：AutoCAD 2026 在脚本里执行 (command ...)
+      会报「调用(*push-error-using-command*)前无法从 *error* 调用(command)」，
+      命令根本不会执行。直接打进命令行才正常，理正也是这么做。
+    """
     src = Path(item["path"])
     name = ("".join(ch for ch in (item.get("name") or "") if ch not in _BLOCK_ILLEGAL)
             .strip() or src.stem)
     try:
-        staged = _stage_short(src)
-        path = str(staged).replace("\\", "/")
+        path = str(_stage_short(src)).replace(chr(92), "/")
     except OSError:
-        path = str(src).replace("\\", "/")
+        path = str(src).replace(chr(92), "/")
+    scale, rotation = _num(scale, rotation)
+
+    expr = (f'(command "_.insert" "{path}" pause '
+            f'{scale:.6g} {scale:.6g} {rotation:.6g})')
+    r = _send_expr(expr)
+    if not r.get("ok"):
+        return r
+    print(f"[cad] 已切到 CAD，点一下位置插 {name} -> {r.get('doc', '')}", flush=True)
+    return {"ok": True, "doc": r.get("doc", ""), "name": name, "mode": r.get("mode"),
+            "scale": scale, "rotation": rotation}
+
+
+def insert_at(item: dict, point: tuple[float, float] = (0.0, 0.0),
+              scale: float = 1.0, rotation: float = 0.0) -> dict:
+    """不点、直接插到指定坐标（测试或脚本用）：一次给全路径/点/比例/旋转。"""
+    src = Path(item["path"])
+    name = ("".join(ch for ch in (item.get("name") or "") if ch not in _BLOCK_ILLEGAL)
+            .strip() or src.stem)
+    try:
+        path = str(_stage_short(src)).replace(chr(92), "/")
+    except OSError:
+        path = str(src).replace(chr(92), "/")
+    scale, rotation = _num(scale, rotation)
+    pt = f"{point[0]:.6g},{point[1]:.6g}"
+    r = _send_expr(f'(command "_.insert" "{path}" "{pt}" '
+                   f'{scale:.6g} {scale:.6g} {rotation:.6g})')
+    if not r.get("ok"):
+        return r
+    return {"ok": True, "doc": r.get("doc", ""), "name": name, "scale": scale,
+            "rotation": rotation, "point": list(point)}
+
+
+def _num(scale, rotation) -> tuple[float, float]:
+    """比例/旋转的容错解析，非法值回落到 1:1、0°。"""
     try:
         scale = float(scale)
     except (TypeError, ValueError):
@@ -617,137 +729,40 @@ def insert_via_command(item: dict, scale: float = 1.0, rotation: float = 0.0) ->
         rotation = float(rotation)
     except (TypeError, ValueError):
         rotation = 0.0
-    if scale <= 0:
+    if scale <= 0 or scale != scale:
         scale = 1.0
-    print(f"[cad] 激活窗口 OK: {title}", flush=True)
-    # 两次 Esc：可靠取消任何待执行的命令（如残留的 ERASE），再开始输入
-    _press(_VK_ESCAPE)
-    time.sleep(0.1)
-    _press(_VK_ESCAPE)
-    time.sleep(0.15)
-    # -INSERT：块名=路径 → pause 点基点 → X比例 Y比例 旋转 用预设值，点完即完成。
-    # 命令用短暂存路径压缩到 ~60 字符，逐字输入也在命令行快速过一遍，闪动可接受。
-    line = (f'(command "_.-insert" "{name}={path}" pause '
-            f'{scale:.6g} {scale:.6g} {rotation:.6g})')
-    print(f"[cad] 发送命令 ({len(line)} 字符)", flush=True)
-    type_text(line)
-    _press(_VK_RETURN)
-    print("[cad] 命令已发送", flush=True)
-    return {"ok": True, "doc": title, "name": name,
+    if rotation != rotation:
+        rotation = 0.0
+    return scale, rotation
+
+
+def insert_many_via_command(items: list[dict], scale: float = 1.0,
+                            rotation: float = 0.0) -> dict:
+    """多块插入：每块一条独立 (command ...)，一块接一块等你点位置。
+
+    不用 (progn ...) 包起来：只要有一个图块坏掉，progn 会让整串命令都停下，
+    后面的块一个都插不进去；分开写则坏一块、跳过一块，其余照常。
+    每条命令末尾的 (princ) 把返回值吞掉，命令行上不会刷一堆 nil。
+    """
+    scale, rotation = _num(scale, rotation)
+    names: list[str] = []
+    parts: list[str] = []
+    for item in items:
+        src = Path(item["path"])
+        name = ("".join(ch for ch in (item.get("name") or "") if ch not in _BLOCK_ILLEGAL)
+                .strip() or src.stem)
+        try:
+            path = str(_stage_short(src)).replace(chr(92), "/")
+        except OSError:
+            path = str(src).replace(chr(92), "/")
+        parts.append(f'(command "_.insert" "{path}" pause {scale:.6g} {scale:.6g} '
+                     f'{rotation:.6g}) (princ)')
+        names.append(name)
+
+    expr = " ".join(parts)
+    r = _send_expr(expr)
+    if not r.get("ok"):
+        return r
+    print(f"[cad] 已切到 CAD，连续插入 {len(names)} 块", flush=True)
+    return {"ok": True, "doc": r.get("doc", ""), "names": names, "mode": r.get("mode"),
             "scale": scale, "rotation": rotation}
-
-
-# ---------------- 备选：剪贴板文件 + Ctrl+V ----------------
-#
-# 等价于用户在资源管理器里 Ctrl+C 一个 DWG、回到 CAD 里 Ctrl+V：
-# 块附着到光标，单击图面放置（1:1、0°、用 INSBASE 基点）。
-# 不需要任何 CAD 端代码，剪贴板 CF_HDROP 是 Windows 标准格式。
-
-_VK_CONTROL = 0x11
-_VK_V = 0x56
-_VK_SHIFT = 0x10
-_VK_INSERT = 0x2D
-
-
-def set_clipboard_files(paths: list) -> bool:
-    """把文件放进剪贴板（CF_HDROP），等价于在资源管理器里复制文件。"""
-    try:
-        import struct
-
-        import win32clipboard
-        import win32con
-    except ImportError:
-        return False
-    files = "\0".join(str(p) for p in paths) + "\0"
-    # DROPFILES 头：列表偏移 20、pt(0,0)、fNC=0、fWide=1(Unicode)
-    blob = struct.pack("<IiiII", 20, 0, 0, 0, 1) + files.encode("utf-16-le")
-    try:
-        win32clipboard.OpenClipboard()
-        try:
-            win32clipboard.EmptyClipboard()
-            win32clipboard.SetClipboardData(win32con.CF_HDROP, blob)
-        finally:
-            win32clipboard.CloseClipboard()
-        return True
-    except Exception:
-        return False
-
-
-def send_ctrl_v() -> None:
-    _send([
-        _INPUT(1, _INPUT_UNION(ki=_KEYBDINPUT(_VK_CONTROL, 0, 0, 0, 0))),
-        _INPUT(1, _INPUT_UNION(ki=_KEYBDINPUT(_VK_V, 0, 0, 0, 0))),
-        _INPUT(1, _INPUT_UNION(ki=_KEYBDINPUT(_VK_V, 0, _KEYEVENTF_KEYUP, 0, 0))),
-        _INPUT(1, _INPUT_UNION(ki=_KEYBDINPUT(_VK_CONTROL, 0, _KEYEVENTF_KEYUP, 0, 0))),
-    ])
-
-
-def send_shift_insert() -> None:
-    """Shift+Insert：AutoCAD 把剪贴板文本粘进命令行（Ctrl+V 是 PASTECLIP，会粘成文字对象）。"""
-    _send([
-        _INPUT(1, _INPUT_UNION(ki=_KEYBDINPUT(_VK_SHIFT, 0, 0, 0, 0))),
-        _INPUT(1, _INPUT_UNION(ki=_KEYBDINPUT(_VK_INSERT, 0, 0, 0, 0))),
-        _INPUT(1, _INPUT_UNION(ki=_KEYBDINPUT(_VK_INSERT, 0, _KEYEVENTF_KEYUP, 0, 0))),
-        _INPUT(1, _INPUT_UNION(ki=_KEYBDINPUT(_VK_SHIFT, 0, _KEYEVENTF_KEYUP, 0, 0))),
-    ])
-
-
-def paste_text_to_command(text: str) -> bool:
-    """把整段命令放进剪贴板（纯文本），Shift+Insert 一次粘进命令行。
-
-    AutoCAD 的命令行粘贴是 Shift+Insert；Ctrl+V 是 PASTECLIP，
-    空闲时会把文字粘成图上的 MText 对象（用户看到的「粘的是路径不是图形」）。
-    Shift+Insert 则把文本送进命令行，回车即执行 -INSERT。
-    """
-    try:
-        import win32clipboard
-        import win32con
-
-        win32clipboard.OpenClipboard()
-        try:
-            win32clipboard.EmptyClipboard()
-            win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
-        finally:
-            win32clipboard.CloseClipboard()
-        send_shift_insert()
-        return True
-    except Exception:
-        return False
-
-
-def paste_to_cad(paths: list) -> dict:
-    """把文件粘进 CAD：剪贴板 → 激活窗口 → Esc 清命令行 → Ctrl+V。
-
-    块会附着到光标上，用户在图面单击放置；再按 Ctrl+V 还能再插一份。
-    """
-    if not set_clipboard_files(paths):
-        return {"ok": False, "error": "写剪贴板失败"}
-    ok, title = activate_cad()
-    if not ok:
-        return {"ok": False, "error": "未检测到正在运行的 AutoCAD 窗口"}
-    _press(_VK_ESCAPE)
-    time.sleep(0.12)
-    _press(_VK_ESCAPE)
-    time.sleep(0.3)  # 等窗口焦点和剪贴板都稳定
-    send_ctrl_v()
-    return {"ok": True, "doc": title}
-
-
-def paste_one_to_cad(item: dict) -> dict:
-    """单个插入的默认路径：把「显示名副本」放进剪贴板 → 切到 CAD → Ctrl+V。
-
-    块以显示名插入（1:1、0°、INSBASE 基点），附着到光标上，单击放置。
-    相比命令行逐字发 -INSERT，没有命令行闪动，切窗更稳。
-    """
-    src = Path(item["path"])
-    name = ("".join(ch for ch in (item.get("name") or "") if ch not in _BLOCK_ILLEGAL)
-            .strip() or src.stem)
-    ins_dir = config.TMP / "insert"
-    ins_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        dst = _stage(ins_dir, src, name)
-    except OSError as e:
-        return {"ok": False, "error": f"复制失败：{e}"}
-    r = paste_to_cad([dst])
-    r["name"] = name
-    return r

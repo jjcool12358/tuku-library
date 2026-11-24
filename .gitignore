@@ -26,3 +26,11 @@ acad.err
 .gitstore/
 .git/
 *_probe.dll
+.gitalt/
+.repo-tmp/
+/w.txt
+
+# ---- 本机运行时与探针（体积大、可重建，不入库）----
+.runtime/
+.pydeps/
+.probe/

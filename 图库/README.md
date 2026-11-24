@@ -71,7 +71,7 @@ CAD 输入 XZRK → 框选大样 → 图纸上出现整体范围框和居中编�
 
 导出文件名取自大样图名，重名自动追加 `_2`、`_3`；图库里的显示名与磁盘文件名解耦。
 
-`XZDC` 从 `<入库目录>\待插入` 读取队列，按 1:1 比例、零旋转在用户指定的插入点逐个插回当前图纸；成功插入后移出队列。入库目录与图库共用 `%APPDATA%\XZRK-Tuku\inbox.txt`，环境变量 `XZRK_INBOX` 优先；未设置时使用 `data/inbox`。
+`XZDC` 仍保留为兼容通道（从 `<入库目录>\待插入` 读队列），但图库的「插入到 CAD」已不再用它。
 
 ## 编译插件（默认只编 AutoCAD 2026）
 
@@ -102,7 +102,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File 图库\cad_bridge\Xzrk2026\b
 ├── core\
 │   ├── config.py          路径与环境变量
 │   ├── db.py              SQLite（assets / blocks / categories / file_state）
-│   ├── cad.py             accoreconsole 发现 + DWG→DXF
+│   ├── cad.py             accoreconsole 发现 + DWG→DXF + 插入到 CAD
 │   ├── thumb.py           DXF 解析 + PNG 渲染
 │   ├── ingest.py          入库流水线
 │   └── watcher.py         入库目录轮询
@@ -112,7 +112,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File 图库\cad_bridge\Xzrk2026\b
     ├── files\             原文件副本（按哈希两级分目录）
     ├── thumbs\            缩略图
     ├── inbox\             默认入库目录
-    └── 待插入\             XZDC 回插队列
+    └── 待插入\             兼容通道的队列（常规插入不再使用）
 ```
 
 ## 已实现
@@ -133,11 +133,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File 图库\cad_bridge\Xzrk2026\b
 - **多选**：网格上方「多选」按钮进入多选模式（提示按住 Ctrl 点击可多选），配合批量重命名/归类/插入
 - 分类：单选、批量改分类、删除记录
 - **回收站**：左侧「回收站」里是误删的记录，可一键恢复（磁盘文件始终保留）；「彻底删除所选」才会永久移除记录
-- **插入到 CAD（进程内原生插件）**：AutoCAD 2020~2026 使用随程序附带的 `插件/TukuBridge`；单个、批量都通过本机回环接口把任务直接交给当前图纸，再由 CAD 原生 `-INSERT` 逐块取点，按比例和旋转落块
-  - 首次插入会自动 `NETLOAD`；如出现安全提示，允许加载即可，本次任务会自动继续
-  - 后续插入不模拟逐字输入、不使用剪贴板，也不需要先运行 `XZDC`
-  - 如需每次启动 CAD 自动加载，可在 `APPLOAD` 的「启动组」中加入对应 DLL：`net48` 用于 2020~2024，`net8` 用于 2025~2026
-  - AutoCAD 2014~2019 保留原命令行/`XZDC` 兼容通道；未检测到 CAD 时也保留待插入队列
+- **插入到 CAD（一条命令打到命令行）**：点卡片「插入到 CAD」后，图库把窗口切到 AutoCAD，往命令行发一条
+  `(command "_.insert" "<块文件>" pause 比例 比例 旋转)`，和你手敲命令完全一样——
+  在图纸上点一下位置就落块，不再追问比例和旋转。多选时每块一条独立命令串在一起，逐个点位置（某一块坏掉不影响后面的块）。
+  - 不用 NETLOAD 插件、不碰剪贴板、不写 `.scr` 脚本（AutoCAD 2026 在脚本里跑 `(command ...)` 会直接报错）
+  - 块文件先复制到系统临时目录 `tuku\TK_<内容指纹>.<原扩展名>`：路径全英文且短，同一块反复插入还复用同一个块定义
+  - 前提：图库和 AutoCAD 必须在同一个桌面/会话（正常双击 `启动.bat` 或 `结构图库.exe` 就是）。从后台服务、计划任务起的图库看不见你的 CAD，启动器会直接提示
+  - 抢不到 CAD 焦点时（比如系统把前台锁在桌面上）不会乱打字，而是提示「请手动点一下 AutoCAD 窗口再点插入」
 - **XZRK 入库**：单件入库前在图面预览整体范围框与居中编号；`M` 批量拆分打开非模态确认窗（可滚轮缩放、图上拖夹点改范围、聚类间距可调、勾选导出、双击改名、DPI 自适应），导出 `.dxf` + 同名 `.json`；批量确认窗的框与编号放在非打印图层 `XZRK_PREVIEW`，空范围灰显、自动不勾选、不导出
 - 拖文件进窗口也能入库
 - 首次启动自动建库、写默认分类
@@ -145,7 +147,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File 图库\cad_bridge\Xzrk2026\b
 ## 已知限制（下一步）
 
 - **伴生 JSON 尚未入库**：插件已导出同名 `.json`（图名/来源/尺寸/图元数），但图库端暂不读取；入库只认 DXF/DWG/图片，`.json` 会被跳过
-- ~~不能拖出到 CAD~~：已用「插入到 CAD + XZDC 队列」实现闭环；拖拽（OLE `CF_HDROP`）不再必要
+- ~~不能拖出到 CAD~~：已用「插入到 CAD」实现闭环；拖拽（OLE `CF_HDROP`）不再必要
 - **多块 DXF 只生成一张缩略图**：一个 DXF 里有多个 INSERT 时，会按块建多条记录但共用整图缩略图
 - **动态块只显示默认可见性状态**：ezdxf 的限制，详情里标了"动态块"
 - **分类只能单选**：多对多留给后续（`blocks.category_id` 目前是单值）

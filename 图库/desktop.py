@@ -19,7 +19,11 @@ import app as server
 from core import config
 
 WINDOW_TITLE = "结构图库"
-URL = f"http://127.0.0.1:{server.PORT}"
+
+
+def _url() -> str:
+    """当前端口对应的地址（端口可能因旧实例占位而换过，不能提前算死）。"""
+    return f"http://127.0.0.1:{server.PORT}"
 
 
 # ---------------- 窗口几何记忆 ----------------
@@ -54,10 +58,10 @@ def _save_geometry(window) -> None:
 def _activate_existing_window() -> bool:
     """端口被占用时，找到已有的图库窗口提到前台。成功与否都返回（尽力而为）。"""
     try:
-        import win32con
         import win32gui
     except ImportError:
         return False
+    sw_restore = 9
     found: list[int] = []
 
     def cb(hwnd, _):
@@ -72,7 +76,7 @@ def _activate_existing_window() -> bool:
         if found:
             hwnd = found[0]
             if win32gui.IsIconic(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                win32gui.ShowWindow(hwnd, sw_restore)
             win32gui.SetForegroundWindow(hwnd)
             return True
     except Exception as e:  # noqa: BLE001
@@ -83,21 +87,31 @@ def _activate_existing_window() -> bool:
 # ---------------- 降级：开浏览器 ----------------
 
 def _fallback_browser() -> None:
-    """走回浏览器版的行为：起服务（若未起）+ 开浏览器，并保持进程存活。"""
+    """降级成浏览器版：已有能用的图库就开它的页面，否则自己起一个。"""
     print("[desktop] 降级为浏览器模式", flush=True)
-    if server.init_services():
+    action, port, info = server.locate()
+    if action == "full":
+        print("[desktop] 端口段都被占用了，请先关掉多余的图库进程。", flush=True)
+        return
+    if action == "broken":
+        print("[desktop] 图库已在一个看不到 AutoCAD 的后台里运行，请先结束进程 "
+              f"{info.get('pid', '?')}。", flush=True)
+        return
+    server.PORT = port
+    if action == "open":
         import webbrowser
+
+        webbrowser.open(_url())
+        return
+    if server.init_services():
         import threading
+        import webbrowser
 
         threading.Thread(
-            target=lambda: (time.sleep(1.0), webbrowser.open(URL)),
+            target=lambda: (time.sleep(1.0), webbrowser.open(_url())),
             daemon=True,
         ).start()
         server.run_server()  # 阻塞，保持进程
-    else:
-        # 已有实例在跑，直接开浏览器指向它
-        import webbrowser
-        webbrowser.open(URL)
 
 
 def _wait_server_ready(timeout: float = 10.0) -> bool:
@@ -124,13 +138,28 @@ def main() -> None:
         _fallback_browser()
         return
 
-    # 单实例：端口已占用 → 已有一个在跑，激活它的窗口后退出
-    if server._port_in_use(server.PORT):
-        print("[desktop] 已有实例在运行，激活其窗口。", flush=True)
+    # 单实例：已有能用的图库 → 激活它的窗口后退出。
+    # 端口被旧版本/后台桌面上的进程占着（看不见你的 CAD）时，不算「能用」，
+    # 会换一个空闲端口自己起，避免「双击没反应、插入找不到 CAD」。
+    action, port, info = server.locate()
+    if action == "full":
+        print("[desktop] 端口段都被占用了，请先关掉多余的图库进程。", flush=True)
+        return
+    if action == "broken":
+        print("[desktop] 图库已在一个看不到 AutoCAD 的后台里运行，插入会失败。"
+              f"请先结束进程 {info.get('pid', '?')}，再重新打开。", flush=True)
+        return
+    if action == "open":
+        server.PORT = port
+        print(f"[desktop] 已有实例在运行（{port}），激活其窗口。", flush=True)
         _activate_existing_window()
         return
+    if port != server.PORT:
+        print(f"[desktop] 原端口被不能用的实例占着，改用 {port} 启动。", flush=True)
+        server.PORT = port
 
-    # pywebview 不可用则降级
+    # 窗口版需要 pywebview/WebView2；缺了才降级成浏览器，
+    # 不能因为「这个包不在」就悄悄变成浏览器页面（用户会以为窗口功能没了）。
     try:
         import webview
     except Exception as e:  # noqa: BLE001
@@ -146,14 +175,14 @@ def main() -> None:
     if not _wait_server_ready():
         print("[desktop] 服务未就绪，降级浏览器。", flush=True)
         import webbrowser
-        webbrowser.open(URL)
+        webbrowser.open(_url())
         server.run_server()
         return
 
     g = _load_geometry()
     try:
         window = webview.create_window(
-            WINDOW_TITLE, URL,
+            WINDOW_TITLE, _url(),
             width=g["width"], height=g["height"],
             x=g["x"], y=g["y"],
             min_size=(900, 600),
@@ -167,7 +196,7 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[desktop] 窗口启动失败（{e}），降级浏览器。", flush=True)
         import webbrowser
-        webbrowser.open(URL)
+        webbrowser.open(_url())
         server.run_server()
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory, abort
 
-from core import cad, cad_bridge, config, db, ingest
+from core import cad, config, db, ingest
 from core.watcher import Watcher
 
 BASE = config.app_dir()
@@ -49,6 +49,20 @@ def thumb(rel: str):
 
 
 # ---------------- API ----------------
+
+@app.get("/api/health")
+def api_health():
+    """本机自检：服务跑在哪个桌面、能不能操作你的 CAD。
+
+    「明明开着 CAD 却提示未找到」几乎都是服务跑在别的桌面（沙箱/会话）上，
+    这个接口让启动器一眼看出来。
+    """
+    desk = cad._current_desktop_name()
+    return jsonify({"ok": True, "desktop": desk,
+                    # 正常双击启动时线程就在 WinSta0\Default，能看见并操作你的 CAD
+                    "cad_desktop_ok": desk == "Default",
+                    "pid": os.getpid()})
+
 
 @app.get("/api/items")
 def api_items():
@@ -145,46 +159,35 @@ def _do_insert():
 
     scale = data.get("scale", 1.0)
     rotation = data.get("rotation", 0.0)
-    native = cad_bridge.insert(items, scale, rotation)
-    if native and native.get("ok"):
-        payload = cad_bridge._payload(items, scale, rotation)
-        cad.activate_cad()
-        log({"type": "edit", "msg": f"已通过 CAD 插件发送 {len(items)} 个图块，等待点取插入点"})
-        return jsonify({"ok": True, "n": len(items), "mode": "insert",
-                        "transport": "plugin", "scale": payload["scale"],
-                        "rotation": payload["rotation"]})
-    if native and native.get("connected"):
-        return jsonify({"ok": False, "error": native.get("error", "CAD 插件插入失败")}), 409
-    if native is None:
-        loading = cad_bridge.load_and_insert(items, scale, rotation)
-        if loading.get("ok"):
-            log({"type": "edit", "msg": "正在加载 CAD 插入插件，本次任务将在加载后自动继续"})
-            return jsonify({"ok": True, "n": len(items), "mode": "setup",
-                            "doc": loading["doc"]})
 
-    # 单个：理正式 INSERT（-INSERT 预设比例/旋转，点基点即完成）。
-    # 注：剪贴板粘贴方式（Ctrl+V）会让部分 AutoCAD（含探索者校审版）弹
-    # 「一次仅能放置一个文件」对话框，故统一走命令行 -INSERT。
+    # 主路径：理正式命令行。
+    # 一条 (command "_.insert" "块名=路径") 整段粘贴进命令行，点一下位置即落块。
+    # 不做「先试进程内插件」——插件监听端口在本机起不来，每次都要先失败再回退，
+    # 反而拖慢并让表现不稳定。
     if len(items) == 1:
         print(f"[insert] 单块插入 {items[0]['name']} scale={scale} rot={rotation}", flush=True)
         r = cad.insert_via_command(items[0], scale, rotation)
         print(f"[insert] insert_via_command 返回 {r}", flush=True)
         if r.get("ok"):
             log({"type": "edit",
-                 "msg": f"已向 CAD 发送插入「{r['name']}」（比例 {r['scale']}、旋转 {r['rotation']}°），等待点取插入点"})
+                 "msg": f"已切到 CAD：请点一下插入位置，「{r['name']}」随即落块（比例 {r['scale']}、旋转 {r['rotation']}°）"})
             return jsonify({"ok": True, "n": 1, "mode": "insert",
                             "name": r["name"], "doc": r["doc"],
                             "scale": r["scale"], "rotation": r["rotation"]})
+        log({"type": "error", "msg": f"插入失败：{r.get('error', '未知原因')}"})
+        return jsonify({"ok": False, "error": r.get("error", "插入失败")}), 409
 
-    # 多个：XZDC 队列循环
-    q = cad.queue_for_insert(items)
-    r = cad.send_insert_command()
+    # 多个：同样合成一条命令，一个接一个点位置
+    print(f"[insert] 批量插入 {len(items)} 块 scale={scale} rot={rotation}", flush=True)
+    r = cad.insert_many_via_command(items, scale, rotation)
+    print(f"[insert] insert_many_via_command 返回 {r.get('ok')}", flush=True)
     if r.get("ok"):
-        log({"type": "edit", "msg": f"已把 {q['queued']} 个图块送入 CAD（XZDC），等待逐个点取插入点"})
-        return jsonify({**q, "mode": "xzdc", "doc": r["doc"]})
-    log({"type": "edit", "msg": f"已放入待插入队列 {q['queued']} 个（未检测到 CAD 窗口）"})
-    return jsonify({**q, "mode": "manual",
-                    "hint": f"{r.get('error', '')}。块已放入待插入队列，请打开 CAD 后输入 XZDC"})
+        log({"type": "edit", "msg": f"已切到 CAD：逐个点取 {len(items)} 个插入位置"})
+        return jsonify({"ok": True, "n": len(items), "mode": "insert",
+                        "names": r["names"], "doc": r["doc"],
+                        "scale": r["scale"], "rotation": r["rotation"]})
+    log({"type": "error", "msg": f"插入失败：{r.get('error', '未知原因')}"})
+    return jsonify({"ok": False, "error": r.get("error", "插入失败")}), 409
 
 
 @app.get("/api/categories")
@@ -401,10 +404,7 @@ def _redirect_stdout_to_log():
 
 
 def init_services() -> bool:
-    """建库、起目录监听。返回 False 表示本进程无需启动服务（端口已被占用）。
-
-    窗口版和浏览器版共用：两者都要先确认服务在跑，再各自决定怎么展示界面。
-    """
+    """建库、起目录监听。返回 False 表示本进程不用起服务（端口已被占用）。"""
     if _port_in_use(PORT):
         return False
     config.ensure_dirs()
@@ -427,19 +427,148 @@ def start_server_background() -> None:
     threading.Thread(target=run_server, daemon=True, name="tuku-flask").start()
 
 
-def main():
-    """浏览器版入口：起服务 + 自动开浏览器。行为与改造前一致。"""
-    _redirect_stdout_to_log()
+def _focus_existing_page() -> bool:
+    """已经有图库页面开着就把它提到最前，不再开新的。返回是否找到。
 
-    # 单实例：端口已被占用说明服务已在跑，直接开浏览器
-    if not init_services():
-        print("图库服务已在运行，直接打开浏览器。")
-        _open_browser()
-        return
+    浏览器窗口标题带着当前标签页的名字（「结构图库」），所以只要页面在前台，
+    重复双击 启动.bat 就只是把那个窗口拎出来，而不是越开越多。
+    """
+    try:
+        import win32gui
+    except ImportError:
+        return False
+    sw_restore = 9
 
+    found: list[int] = []
+
+    def cb(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            if "结构图库" in (win32gui.GetWindowText(hwnd) or ""):
+                found.append(hwnd)
+        except Exception:  # noqa: BLE001
+            return
+
+    try:
+        win32gui.EnumWindows(cb, None)
+        if not found:
+            return False
+        hwnd = found[0]
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, sw_restore)
+        win32gui.SetForegroundWindow(hwnd)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _health(port: int) -> dict | None:
+    """问一下本机这个端口上的图库：它跑在哪个桌面。没有该接口返回 None。"""
+    import json as _json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.5) as r:
+            return _json.loads(r.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _usable_service(port: int) -> dict | None:
+    """这个端口上的图库能不能正常用（跑在交互桌面上、能操作 CAD）。能用返回它的自检信息。"""
+    info = _health(port)
+    if info and info.get("cad_desktop_ok"):
+        return info
+    return None
+
+
+def _looks_like_tuku(port: int) -> bool:
+    """这个端口上是不是「图库」——用于识别没带自检接口的旧版本实例。"""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1.5) as r:
+            html = r.read().decode("utf-8", "ignore")
+        return "结构图库" in html
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def locate(span: int = 20) -> tuple[str, int, dict | None]:
+    """决定这次该打开哪个地址。返回 (动作, 端口, 自检信息)。
+
+    open    — 已经有能用的图库，打开它的页面
+    start   — 从一个空闲端口起一份
+    broken  — 端口上是真正的图库，但它跑在看不见 CAD 的桌面上；不新开、只提示
+    full    — 端口段都被占
+
+    先整段扫一遍找「能用的」，再决定要不要新起：否则一旦上次起了 8767，
+    这次 8766 刚好空出来，就会又起一个，页面还是越开越多。
+    """
+    first_free = 0
+    broken: tuple[int, dict] | None = None
+    for port in range(PORT, PORT + span):
+        if not _port_in_use(port):
+            if not first_free:
+                first_free = port
+            continue
+        info = _health(port)
+        if not info:
+            if _looks_like_tuku(port):
+                print(f"端口 {port} 上是一个旧版图库（没有自检接口），跳过它。", flush=True)
+            continue
+        if info.get("cad_desktop_ok"):
+            return "open", port, info
+        if broken is None:
+            broken = (port, info)
+    if broken:
+        return "broken", broken[0], broken[1]
+    if first_free:
+        return "start", first_free, None
+    return "full", 0, None
+
+
+def _start_here(port: int) -> str:
+    """在当前端口起服务并打开唯一那个页面（阻塞到服务退出）。"""
+    global PORT
+    PORT = port
+    init_services()
     threading.Thread(target=_open_browser, daemon=True).start()
     run_server()
 
 
+def main() -> int:
+    """浏览器版入口：确保有一个「能用」的图库服务，然后只打开一个页面。
+
+    重复双击不会开出多个服务/多个页面：
+    - 已经有能用的图库 → 把它的页面提到最前，不新开；
+    - 端口被旧版本/别的程序占着 → 换一个空闲端口自己起（只此一次）；
+    - 端口上是自己的图库、但跑在后台桌面（看不见 CAD）→ 只提示怎么处理，不再新开。
+    """
+    global PORT
+    _redirect_stdout_to_log()
+
+    action, port, info = locate()
+    if action == "full":
+        print(f"端口 {PORT}~{PORT + 19} 都被占用了，请先关掉多余的图库进程。")
+        return 2
+    if action == "broken":
+        print("图库已经在一个看不到 AutoCAD 的后台里跑着，插入会一直失败。")
+        print(f"请关掉那个进程（PID {info.get('pid', '?')}）后，重新双击 启动.bat。")
+        return 2
+    if action == "open":
+        PORT = port
+        print(f"图库已经在运行（http://127.0.0.1:{port}）。")
+        if not _focus_existing_page():
+            _open_browser()  # 页面在后台标签里时按标题找不到窗口，补开一个
+        return 0
+
+    if port != PORT:
+        print(f"原端口 {PORT} 被旧版本占着，改用 {port} 启动。")
+    _start_here(port)
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
