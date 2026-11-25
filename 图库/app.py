@@ -495,6 +495,84 @@ def _looks_like_tuku(port: int) -> bool:
         return False
 
 
+def _listen_pid(port: int) -> int:
+    """哪个进程在听这个端口。拿不到就返回 0。"""
+    try:
+        out = subprocess.run(
+            ["netstat", "-ano", "-p", "TCP"],
+            capture_output=True, text=True, timeout=8,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        ).stdout or ""
+    except Exception:  # noqa: BLE001
+        return 0
+    tail = f":{port}"
+    for line in out.splitlines():
+        cols = line.split()
+        if len(cols) < 5 or "LISTENING" not in line.upper():
+            continue
+        if cols[1].endswith(tail):
+            try:
+                return int(cols[-1])
+            except ValueError:
+                return 0
+    return 0
+
+
+def _is_own_python(pid: int) -> bool:
+    """这个 PID 是不是本项目自带运行时跑起来的 Python。
+
+    只关自己的进程：可执行文件必须落在本项目 .runtime 里，
+    绝不碰别人的程序。
+    """
+    if pid <= 0:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = wintypes.HANDLE
+        h = k32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            size = wintypes.DWORD(32768)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return False
+            exe = Path(buf.value).resolve()
+        finally:
+            k32.CloseHandle(h)
+    except Exception:  # noqa: BLE001
+        return False
+    if exe.name.lower() not in ("python.exe", "pythonw.exe"):
+        return False
+    runtime = (BASE.parent / ".runtime").resolve()
+    try:
+        return exe.is_relative_to(runtime)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _close_stale(port: int) -> int:
+    """端口上跑着旧代码的图库就关掉它，返回被关掉的 PID。
+
+    旧版实例没有 /api/health，页面会一直停在上一次的老逻辑上，
+    看到的就是「启动开 3 个页面、插入还是不行」。确认是本项目自己的
+    Python 进程、并且确实在监听这个端口，才动手。
+    """
+    pid = _listen_pid(port)
+    if not _is_own_python(pid):
+        return 0
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        return 0
+    time.sleep(0.6)
+    print(f"已关掉占着端口 {port} 的旧版图库（PID {pid}），换用当前版本。", flush=True)
+    return pid
+
+
 def locate(span: int = 20) -> tuple[str, int, dict | None]:
     """决定这次该打开哪个地址。返回 (动作, 端口, 自检信息)。
 
@@ -505,27 +583,36 @@ def locate(span: int = 20) -> tuple[str, int, dict | None]:
 
     先整段扫一遍找「能用的」，再决定要不要新起：否则一旦上次起了 8767，
     这次 8766 刚好空出来，就会又起一个，页面还是越开越多。
+    扫到旧版本（没有自检接口、但确实跑着本项目）就先关掉它，
+    免得你一直对着一个不会更新的旧页面。
     """
-    first_free = 0
-    broken: tuple[int, dict] | None = None
-    for port in range(PORT, PORT + span):
-        if not _port_in_use(port):
-            if not first_free:
-                first_free = port
-            continue
-        info = _health(port)
-        if not info:
-            if _looks_like_tuku(port):
-                print(f"端口 {port} 上是一个旧版图库（没有自检接口），跳过它。", flush=True)
-            continue
-        if info.get("cad_desktop_ok"):
-            return "open", port, info
-        if broken is None:
-            broken = (port, info)
-    if broken:
-        return "broken", broken[0], broken[1]
-    if first_free:
-        return "start", first_free, None
+    for _ in range(2):
+        first_free = 0
+        broken: tuple[int, dict] | None = None
+        stale: list[int] = []
+        for port in range(PORT, PORT + span):
+            if not _port_in_use(port):
+                if not first_free:
+                    first_free = port
+                continue
+            info = _health(port)
+            if not info:
+                if _looks_like_tuku(port):
+                    stale.append(port)
+                continue
+            if info.get("cad_desktop_ok"):
+                return "open", port, info
+            if broken is None:
+                broken = (port, info)
+        if stale:
+            closed = [p for p in stale if _close_stale(p)]
+            if closed:
+                continue  # 关掉了旧实例，重扫一遍再决定（通常 8766 就空出来了）
+        if broken:
+            return "broken", broken[0], broken[1]
+        if first_free:
+            return "start", first_free, None
+        return "full", 0, None
     return "full", 0, None
 
 
