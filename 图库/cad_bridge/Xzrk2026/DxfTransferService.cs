@@ -7,21 +7,31 @@ namespace MyToolBox
 {
     public static class DxfTransferService
     {
-        public static string ExportToDxf(Database sourceDb, ObjectId[] entityIds, Point3d baseWcs, string outDir, string baseName, out string errorMsg)
+        public static string ReserveOutputPath(string outDir, string baseName)
         {
-            errorMsg = null;
-            if (entityIds == null || entityIds.Length == 0)
-            {
-                errorMsg = "选中范围内没有可导出的有效实体";
-                return null;
-            }
-
             string outPath = Path.Combine(outDir, baseName + ".dxf");
             int dupIdx = 1;
             while (File.Exists(outPath))
             {
                 dupIdx++;
                 outPath = Path.Combine(outDir, $"{baseName}_{dupIdx}.dxf");
+            }
+            return outPath;
+        }
+
+        public static string ExportToDxf(Database sourceDb, ObjectId[] entityIds, Point3d baseWcs, string outDir, string baseName, out string errorMsg)
+        {
+            string outPath = ReserveOutputPath(outDir, baseName);
+            return ExportToDxfPath(sourceDb, entityIds, baseWcs, outPath, out errorMsg);
+        }
+
+        public static string ExportToDxfPath(Database sourceDb, ObjectId[] entityIds, Point3d baseWcs, string outPath, out string errorMsg)
+        {
+            errorMsg = null;
+            if (entityIds == null || entityIds.Length == 0)
+            {
+                errorMsg = "选中范围内没有可导出的有效实体";
+                return null;
             }
 
             try

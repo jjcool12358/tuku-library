@@ -17,6 +17,8 @@ UNITS = {
     12: "纳米", 13: "微米", 14: "分米", 15: "十米", 16: "百米",
 }
 
+DARK_BG = "#1e1e1e"
+
 
 def read_dxf(path: Path):
     """先常规读，失败再走 recover（真实图纸常有小毛病）。"""
@@ -29,14 +31,15 @@ def read_dxf(path: Path):
         return doc
 
 
-def inspect_dxf(path: Path, fallback_name: str = "") -> dict:
+def inspect_dxf(path: Path, fallback_name: str = "", doc=None) -> dict:
     """抽出图块级信息：块名、单位、图层、实体数、包围盒、是否动态块。
 
     fallback_name：模型空间里没有 INSERT 时用的占位块名。
     必须由调用方传原始文件名，不能拿 path.stem——转换出来的临时文件是按哈希命名的。
     """
     t0 = time.perf_counter()
-    doc = read_dxf(path)
+    if doc is None:
+        doc = read_dxf(path)
     msp = doc.modelspace()
     unit_code = doc.header.get("$INSUNITS", 0)
     box = bbox.extents(msp, fast=True)
@@ -88,11 +91,7 @@ def inspect_dxf(path: Path, fallback_name: str = "") -> dict:
     }
 
 
-def render_png(dxf_path: Path, png_path: Path, px: int = 512,
-               color: bool = True) -> dict:
-    """渲染模型空间为 PNG。白色背景、保留 CAD 里的原线色（与图纸一致）。"""
-    t0 = time.perf_counter()
-    doc = read_dxf(dxf_path)
+def _render_dxf_bytes(doc, px: int, color: bool = True) -> bytes:
     msp = doc.modelspace()
     box = bbox.extents(msp, fast=True)
     if not box.has_data:
@@ -106,23 +105,97 @@ def render_png(dxf_path: Path, png_path: Path, px: int = 512,
         pw, ph = 200.0 * w / h, 200.0
 
     cfg = Configuration(
-        background_policy=BackgroundPolicy.WHITE,
+        background_policy=BackgroundPolicy.CUSTOM,
+        custom_bg_color=DARK_BG,
         color_policy=ColorPolicy.COLOR if color else ColorPolicy.BLACK,
     )
     page = layout.Page(pw, ph, units=layout.Units.mm, margins=layout.Margins.all(4))
     backend = PyMuPdfBackend()
     Frontend(RenderContext(doc), backend, config=cfg).draw_layout(msp)
-    png = backend.get_pixmap_bytes(
+    return backend.get_pixmap_bytes(
         page, fmt="png", dpi=max(48, round(px / (200.0 / 25.4))),
         settings=layout.Settings(fit_page=True),
     )
 
+
+def render_dxf_thumbs(
+    dxf_path: Path,
+    small_path: Path,
+    big_path: Path,
+    small_px: int = 512,
+    big_px: int = 1024,
+    color: bool = True,
+    doc=None,
+) -> dict:
+    """深色 CAD 背景渲染：仅渲染一次高清大图，再下采样出网格小图。"""
+    from PIL import Image
+
+    t0 = time.perf_counter()
+    if doc is None:
+        doc = read_dxf(dxf_path)
+    png = _render_dxf_bytes(doc, big_px, color=color)
+
+    big_path.parent.mkdir(parents=True, exist_ok=True)
+    big_path.write_bytes(png)
+
+    with Image.open(io.BytesIO(png)) as im:
+        small_im = im.copy()
+        small_im.thumbnail((small_px, small_px), Image.Resampling.LANCZOS)
+        small_path.parent.mkdir(parents=True, exist_ok=True)
+        small_im.save(small_path, format="PNG", optimize=True)
+        px_str = f"{im.width}x{im.height}"
+
+    return {"px": px_str, "draw_ms": round((time.perf_counter() - t0) * 1000)}
+
+
+def render_png(dxf_path: Path, png_path: Path, px: int = 512,
+               color: bool = True, doc=None) -> dict:
+    """渲染模型空间为 PNG（深色 CAD 背景、保留原线色）。"""
+    from PIL import Image
+
+    t0 = time.perf_counter()
+    if doc is None:
+        doc = read_dxf(dxf_path)
+    png = _render_dxf_bytes(doc, px, color=color)
+
     png_path.parent.mkdir(parents=True, exist_ok=True)
     png_path.write_bytes(png)
 
-    from PIL import Image
+    with Image.open(io.BytesIO(png)) as im:
+        px_str = f"{im.width}x{im.height}"
+    return {"px": px_str, "draw_ms": round((time.perf_counter() - t0) * 1000)}
 
-    im = Image.open(io.BytesIO(png)).convert("L")
-    ink = sum(im.histogram()[:200]) / (im.width * im.height)
-    return {"px": f"{im.width}x{im.height}", "ink": round(ink * 100, 2),
-            "draw_ms": round((time.perf_counter() - t0) * 1000)}
+
+def render_image_thumbs(
+    img_path: Path,
+    small_path: Path,
+    big_path: Path,
+    small_px: int = 512,
+    big_px: int = 1024,
+) -> dict:
+    """为普通图片生成双尺寸 PNG 缩略图（自动校正 EXIF 方向）。"""
+    from PIL import Image, ImageOps
+
+    t0 = time.perf_counter()
+    with Image.open(img_path) as raw:
+        im = ImageOps.exif_transpose(raw)
+        orig_w, orig_h = im.size
+        if im.mode not in ("RGB", "RGBA"):
+            im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
+
+        big_im = im.copy()
+        big_im.thumbnail((big_px, big_px), Image.Resampling.LANCZOS)
+        big_path.parent.mkdir(parents=True, exist_ok=True)
+        big_im.save(big_path, format="PNG", optimize=True)
+
+        small_im = big_im.copy()
+        small_im.thumbnail((small_px, small_px), Image.Resampling.LANCZOS)
+        small_path.parent.mkdir(parents=True, exist_ok=True)
+        small_im.save(small_path, format="PNG", optimize=True)
+
+    return {
+        "px": f"{orig_w}x{orig_h}",
+        "width": orig_w,
+        "height": orig_h,
+        "draw_ms": round((time.perf_counter() - t0) * 1000),
+    }

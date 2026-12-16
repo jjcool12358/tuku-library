@@ -68,7 +68,8 @@ def api_health():
 def api_items():
     q = request.args.get("q", "").strip()
     cat = request.args.get("cat", type=int)
-    rows = db.list_blocks(q=q, category_id=cat, limit=1000)
+    sort = request.args.get("sort", "newest").strip() or "newest"
+    rows = db.list_blocks(q=q, category_id=cat, sort=sort, limit=1000)
     return jsonify([dict(r) for r in rows])
 
 
@@ -88,6 +89,8 @@ def api_update(bid: int):
             db.rename_block(bid, data["display_name"])
         if "category_id" in data:
             db.set_category(bid, data["category_id"] or None)
+        if "note" in data:
+            db.set_note(bid, data["note"])
     except ValueError as e:
         return jsonify({"ok": False, "error": str(e)}), 400
     log({"type": "edit", "msg": f"已更新 #{bid}"})
@@ -299,7 +302,9 @@ def api_scan():
         t0 = time.time()
         r = ingest.scan(config.inbox_path(), exe)
         r["seconds"] = round(time.time() - t0, 1)
-        log({"type": "scan", "msg": f"扫描完成：成功 {r['ok']}，重复 {r['duplicate']}，失败 {r['error']}"})
+        restored = r.get("restored", 0)
+        restored_msg = f"，恢复 {restored}" if restored else ""
+        log({"type": "scan", "msg": f"扫描完成：成功 {r['ok']}，重复 {r['duplicate']}{restored_msg}，失败 {r['error']}"})
         return jsonify({"ok": True, **{k: v for k, v in r.items() if k != "items"}})
     finally:
         scan_lock.release()
@@ -409,7 +414,7 @@ def init_services() -> bool:
         return False
     config.ensure_dirs()
     db.init()
-    w = Watcher(on_event=log)
+    w = Watcher(on_event=log, lock=scan_lock)
     w.start()
     log({"type": "boot", "msg": f"图库已启动，入库目录 {config.inbox_path()}"})
     print(f"图库服务已启动: http://127.0.0.1:{PORT}")

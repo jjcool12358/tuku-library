@@ -342,13 +342,9 @@ def _canonical_document(doc: Drawing) -> dict[str, Any]:
     }
 
 
-def dxf_semantic_hash(path: Path) -> str:
-    """Return a stable SHA-256 for the CAD content in ``path``."""
-    path = Path(path)
-    if path.suffix.lower() != ".dxf":
-        raise ValueError(f"不是 DXF 文件: {path}")
+def dxf_semantic_hash_doc(doc: Drawing) -> str:
+    """Return a stable SHA-256 for an already-parsed ezdxf ``Drawing``."""
     try:
-        doc = _read_dxf(path)
         canonical = _canonical_document(doc)
         payload = json.dumps(
             canonical,
@@ -363,3 +359,12 @@ def dxf_semantic_hash(path: Path) -> str:
         raise SemanticHashError(
             f"DXF 语义规范化失败: {type(exc).__name__}: {exc}"
         ) from exc
+
+
+def dxf_semantic_hash(path: Path) -> str:
+    """Return a stable SHA-256 for the CAD content in ``path``."""
+    path = Path(path)
+    if path.suffix.lower() != ".dxf":
+        raise ValueError(f"不是 DXF 文件: {path}")
+    doc = _read_dxf(path)
+    return dxf_semantic_hash_doc(doc)

@@ -67,7 +67,7 @@
   }
   .card:hover{box-shadow:var(--shadow); transform:translateY(-1px)}
   .card.sel{border-color:var(--brand); box-shadow:0 0 0 2px var(--brand-soft)}
-  .card .imgbox{height:150px; background:#fff; display:flex; align-items:center; justify-content:center;
+  .card .imgbox{height:150px; background:#1e1e1e; display:flex; align-items:center; justify-content:center;
     border-bottom:1px solid var(--line); padding:6px}
   .card img{max-width:100%; max-height:100%; object-fit:contain}
   .card .meta{padding:8px 10px}
@@ -84,7 +84,7 @@
   }
   .detail.open{transform:none; box-shadow:-8px 0 24px rgba(16,24,40,.06)}
   .detail h2{font-size:14px; margin:0 0 4px; word-break:break-all}
-  .detail .preview{background:#fff; border:1px solid var(--line); border-radius:8px;
+  .detail .preview{background:#1e1e1e; border:1px solid var(--line); border-radius:8px;
     padding:8px; margin:10px 0 14px; text-align:center}
   .detail .preview img{max-width:100%; max-height:400px; border-radius:6px}
   .field{margin-bottom:12px}
@@ -147,8 +147,8 @@
   .prev .new.still{color:var(--warn); font-weight:400}
   .dlg-btns{display:flex; gap:8px; margin-top:14px; justify-content:flex-end}
   .hover-preview{
-    position:fixed; z-index:40; pointer-events:none; background:#fff; border:1px solid var(--line);
-    border-radius:10px; padding:6px; box-shadow:0 12px 40px rgba(16,24,40,.22);
+    position:fixed; z-index:40; pointer-events:none; background:#1e1e1e; border:1px solid #334155;
+    border-radius:10px; padding:6px; box-shadow:0 12px 40px rgba(16,24,40,.32);
   }
   .hover-preview img{display:block; max-width:320px; max-height:320px; border-radius:6px}
   .gridbar .mini.active{background:var(--brand-soft); border-color:var(--brand); color:var(--brand); font-weight:600}
@@ -163,11 +163,12 @@
 <div class="app">
   <header>
     <h1>结构图库</h1>
-    <div class="search"><input id="q" placeholder="搜名称、块名、分类"></div>
+    <div class="search"><input id="q" placeholder="搜名称、块名、分类、来源图纸、备注"></div>
     <div class="pathbar" id="pathbar"></div>
     <button class="btn" id="btnOpen">打开入库文件夹</button>
     <button class="btn primary" id="btnScan">扫描入库</button>
     <button class="btn" id="btnThumbs" title="把已有图块补成高清预览图（需本机装 AutoCAD）">重新生成预览图</button>
+    <button class="btn" id="btnSettings" title="查看 CAD 引擎状态与修改入库目录">设置</button>
   </header>
 
   <aside>
@@ -193,6 +194,11 @@
         <button class="mini" id="recBack">返回图库</button>
       </span>
       <span id="normGroup">
+        <select class="mini" id="sortSel" title="排序方式">
+          <option value="newest">最新入库</option>
+          <option value="name">按名称</option>
+          <option value="size">按尺寸</option>
+        </select>
         <button class="mini" id="selMode">多选</button>
         <button class="mini" id="selAll">全选本视图</button>
         <button class="mini" id="selNone">清除选择</button>
@@ -217,6 +223,10 @@
   <div class="field">
     <label>分类</label>
     <select id="dCat"></select>
+  </div>
+  <div class="field">
+    <label>备注（图集号、适用工况等，支持搜索）</label>
+    <input id="dNote" placeholder="例如：22G101-1 框架梁吊筋">
   </div>
   <div class="kv" id="dKv"></div>
   <div style="margin-top:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center">
@@ -331,10 +341,25 @@
   </div>
 </div>
 
+<div class="dlg-mask" id="cfgMask">
+  <div class="dlg" style="width:min(460px,94vw)">
+    <h3>系统设置与状态自检</h3>
+    <div class="kv" id="cfgStatus" style="margin-bottom:14px"></div>
+    <div class="field">
+      <label>入库目录（与 CAD 端 XZRK 插件共用）</label>
+      <input id="cfgInbox" placeholder="输入入库目录绝对路径">
+    </div>
+    <div class="dlg-btns">
+      <button class="btn primary" id="cfgSave">保存目录</button>
+      <button class="btn" id="cfgClose">关闭</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = s => document.querySelector(s);
 let items = [], cats = [], selected = new Set(), currentCat = null, currentDetail = null, unnamedOnly = false;
-let multiMode = false, recycleView = false, recycleItems = [];
+let multiMode = false, recycleView = false, recycleItems = [], inserting = false;
 
 async function api(url, opt){
   const r = await fetch(url, opt);
@@ -483,15 +508,15 @@ function renderCats(){
     (function mark(ns){ for(const n of ns){ if(n.children.length) expanded.add(n.id); mark(n.children); } })(roots);
     treeInited = true;
   }
-  let html = `<div class="cat ${currentCat===null&&!unnamedOnly?'active':''}" data-cat="all">
+  let html = `<div class="cat ${currentCat===null&&!unnamedOnly&&!recycleView?'active':''}" data-cat="all">
                 <span>全部</span><span class="n">${st.total}</span></div>`;
-  html += `<div class="cat ${currentCat===0?'active':''}" data-cat="0">
+  html += `<div class="cat ${currentCat===0&&!recycleView?'active':''}" data-cat="0">
              <span>未分类</span><span class="n">${st.unclassified}</span></div>`;
   (function walk(ns, depth){
     for(const c of ns){
       const cnt = subtreeCount(c.id, st);
       const hasKids = c.children.length > 0;
-      html += `<div class="cat ${currentCat===c.id?'active':''}" data-cat="${c.id}" style="padding-left:${10+depth*16}px">
+      html += `<div class="cat ${currentCat===c.id&&!recycleView?'active':''}" data-cat="${c.id}" style="padding-left:${10+depth*16}px">
                  <span class="tw" data-tw="${hasKids ? c.id : ''}">${hasKids ? (expanded.has(c.id) ? '▾' : '▸') : ''}</span>
                  <span class="cname">${esc(c.name)}</span><span class="n">${cnt || ''}</span>
                  <span class="cbtns"><i class="cb" data-op="add" title="新建子分类">＋</i><i class="cb" data-op="mv" title="移动到">⇄</i><i class="cb" data-op="ren" title="重命名">✎</i><i class="cb" data-op="del" title="删除">✕</i></span></div>`;
@@ -512,6 +537,7 @@ function renderCats(){
   $('#cats').querySelectorAll('.cat').forEach(el=>{
     el.onclick = ()=>{
       const v = el.dataset.cat;
+      recycleView = false; $('#catRecycle').classList.remove('active');
       unnamedOnly = false; $('#catUnnamed').classList.remove('active');
       currentCat = v === 'all' ? null : Number(v);
       renderCats(); load();
@@ -570,11 +596,19 @@ function renderCats(){
       }
     };
   });
-  $('#catUnnamed').classList.toggle('active', unnamedOnly);
+  $('#catUnnamed').classList.toggle('active', unnamedOnly && !recycleView);
+  $('#catRecycle').classList.toggle('active', recycleView);
   $('#nUnnamed').textContent = st.unnamed;
   $('#bulkCat').innerHTML = `<option value="">未分类</option>` +
     flatCats().map(c=>`<option value="${c.id}">${esc(catPath(c))}</option>`).join('');
 }
+
+$('#catUnnamed').onclick = ()=>{
+  recycleView = false;
+  unnamedOnly = true;
+  currentCat = null;
+  renderCats(); load();
+};
 
 function visibleList(){
   let list = items;
@@ -582,6 +616,16 @@ function visibleList(){
   if(currentCat === 0) list = list.filter(i => !i.category_id);
   else if(currentCat !== null){ const ss = subtreeSet(currentCat); list = list.filter(i => ss.has(i.category_id)); }
   return list;
+}
+
+function syncSelectionUI(){
+  const list = visibleList();
+  $('#grid').querySelectorAll('.card').forEach(el=>{
+    el.classList.toggle('sel', selected.has(Number(el.dataset.id)));
+  });
+  $('#countInfo').textContent =
+    `本视图 ${list.length} 项${selected.size ? ` · 已选 ${selected.size} 项` : ''}`;
+  updateBulk();
 }
 
 function renderGrid(){
@@ -617,9 +661,12 @@ function renderGrid(){
       } else {
         selected.clear(); selected.add(id); openDetail(id);
       }
-      renderGrid(); updateBulk();
+      syncSelectionUI();
     };
-    el.ondblclick = () => insertIds([Number(el.dataset.id)], 1, 0);
+    el.ondblclick = () => {
+      const {scale, rot} = getInsertOpts();
+      insertIds([Number(el.dataset.id)], scale, rot);
+    };
     el.onmouseenter = ev => { const it = items.find(x=>x.id===Number(el.dataset.id)); if(it) showHover(it, ev.clientX, ev.clientY); };
     el.onmousemove = ev => positionHover(ev.clientX, ev.clientY);
     el.onmouseleave = hideHover;
@@ -733,9 +780,9 @@ $('#dlgApply').onclick = async ()=>{
 
 $('#selAll').onclick = ()=>{
   selected = new Set(visibleList().map(i => i.id));
-  renderGrid(); updateBulk();
+  syncSelectionUI();
 };
-$('#selNone').onclick = ()=>{ selected.clear(); renderGrid(); updateBulk(); };
+$('#selNone').onclick = ()=>{ selected.clear(); syncSelectionUI(); };
 
 async function openDetail(id){
   currentDetail = id;
@@ -747,11 +794,13 @@ async function openDetail(id){
   img.onerror = ()=>{ img.onerror = null; img.src = it.thumb_rel ? `/thumb/${it.thumb_rel}` : ''; };
   img.src = big ? `/thumb/${big}` : (it.thumb_rel ? `/thumb/${it.thumb_rel}` : '');
   $('#dInput').value = it.display_name || '';
+  $('#dNote').value = it.note || '';
   $('#dCat').innerHTML = `<option value="">未分类</option>` +
     flatCats().map(c=>`<option value="${c.id}" ${c.id===it.category_id?'selected':''}>${esc(catPath(c))}</option>`).join('');
   $('#dKv').innerHTML = `
     <b>块名</b><span>${esc(it.block_name)}</span>
-    <b>图层</b><span>${esc(it.layer)}</span>
+    <b>来源图纸</b><span>${esc(it.source_dwg || '—')}</span>
+    <b>图层</b><span>${esc(it.layer || '—')}</span>
     <b>实体数</b><span>${it.entity_count ?? '—'}</span>
     <b>尺寸</b><span>${it.bbox_w ? it.bbox_w + ' × ' + it.bbox_h : '—'}</span>
     <b>动态块</b><span>${it.is_dynamic ? '是' : '否'}</span>
@@ -761,7 +810,8 @@ async function openDetail(id){
 
 async function load(){
   const q = $('#q').value.trim();
-  const url = `/api/items?q=${encodeURIComponent(q)}${currentCat!==null?`&cat=${currentCat}`:''}`;
+  const sort = $('#sortSel').value || 'newest';
+  const url = `/api/items?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}${currentCat!==null?`&cat=${currentCat}`:''}`;
   items = await api(url);
   cats = await api('/api/categories');
   window.statsData = await api('/api/stats');
@@ -774,12 +824,14 @@ async function load(){
 }
 
 $('#q').addEventListener('input', ()=>{ clearTimeout(window._qt); window._qt=setTimeout(load, 180); });
+$('#sortSel').onchange = ()=> load();
 
 $('#btnScan').onclick = async ()=>{
   const b = $('#btnScan'); b.disabled = true; b.textContent = '扫描中…';
   try{
     const r = await api('/api/scan', {method:'POST'});
-    toast(`扫描完成：新增 ${r.ok}，重复 ${r.duplicate}，失败 ${r.error}`);
+    const rest = r.restored ? `，恢复 ${r.restored}` : '';
+    toast(`扫描完成：新增 ${r.ok}，重复 ${r.duplicate}${rest}，失败 ${r.error}`);
     await load();
   }catch(e){ toast('扫描失败：' + e.message); }
   b.disabled = false; b.textContent = '扫描入库';
@@ -802,17 +854,23 @@ $('#btnThumbs').onclick = async ()=>{
 $('#dSave').onclick = async ()=>{
   if(!currentDetail) return;
   const name = $('#dInput').value.trim();
+  const note = $('#dNote').value.trim();
   const cat = $('#dCat').value ? Number($('#dCat').value) : null;
   try{
     await api(`/api/items/${currentDetail}`, {
       method:'PATCH', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({display_name: name, category_id: cat})
+      body: JSON.stringify({display_name: name, category_id: cat, note})
     });
     toast('已保存');
     await load();
     openDetail(currentDetail);
   }catch(e){ toast('保存失败：' + e.message); }
 };
+['#dInput', '#dNote'].forEach(sel=>{
+  $(sel).addEventListener('keydown', e=>{
+    if(e.key === 'Enter'){ e.preventDefault(); $('#dSave').click(); }
+  });
+});
 
 $('#dClose').onclick = ()=> $('#detail').classList.remove('open');
 
@@ -840,25 +898,103 @@ $('#bulkDel').onclick = async ()=>{
 
 // ---------------- 插入到 CAD ----------------
 
+function getInsertOpts(){
+  const s = parseFloat(localStorage.getItem('tuku_scale'));
+  const r = parseFloat(localStorage.getItem('tuku_rot'));
+  return {
+    scale: (s > 0 && !isNaN(s)) ? s : 1,
+    rot: !isNaN(r) ? r : 0,
+  };
+}
+
+function syncInsertInputs(scale, rot){
+  $('#dScale').value = scale;
+  $('#bulkScale').value = scale;
+  $('#dRot').value = rot;
+  $('#bulkRot').value = rot;
+  localStorage.setItem('tuku_scale', String(scale));
+  localStorage.setItem('tuku_rot', String(rot));
+}
+
+(()=>{
+  const {scale, rot} = getInsertOpts();
+  syncInsertInputs(scale, rot);
+  ['#dScale', '#bulkScale'].forEach(sel=>{
+    $(sel).addEventListener('change', ()=>{
+      const v = parseFloat($(sel).value);
+      syncInsertInputs((v > 0 && !isNaN(v)) ? v : 1, getInsertOpts().rot);
+    });
+  });
+  ['#dRot', '#bulkRot'].forEach(sel=>{
+    $(sel).addEventListener('change', ()=>{
+      const v = parseFloat($(sel).value);
+      syncInsertInputs(getInsertOpts().scale, !isNaN(v) ? v : 0);
+    });
+  });
+})();
+
 async function insertIds(ids, scale=1, rotation=0){
+  if(inserting){ toast('正在切往 AutoCAD，请稍候…', 1500); return; }
+  inserting = true;
+  $('#dInsert').disabled = true;
+  $('#bulkInsert').disabled = true;
   try{
     const r = await api('/api/insert', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ids, scale, rotation})});
     const hint = r.n > 1 ? `逐个点 ${r.n} 个位置` : '点一下位置就落块';
     toast(`已切到 CAD：${hint}（比例 ${r.scale}、旋转 ${r.rotation}°）`, 6000);
   }catch(e){ toast('插入失败：' + e.message, 6000); }
+  finally{
+    inserting = false;
+    $('#dInsert').disabled = false;
+    $('#bulkInsert').disabled = false;
+  }
 }
 
 $('#dInsert').onclick = ()=>{
   if(!currentDetail) return;
   const s = parseFloat($('#dScale').value) || 1;
   const r = parseFloat($('#dRot').value) || 0;
+  syncInsertInputs(s, r);
   insertIds([currentDetail], s, r);
 };
 $('#bulkInsert').onclick = ()=>{
   const s = parseFloat($('#bulkScale').value) || 1;
   const r = parseFloat($('#bulkRot').value) || 0;
+  syncInsertInputs(s, r);
   insertIds([...selected], s, r);
+};
+
+// ---------------- 系统设置与自检 ----------------
+
+$('#btnSettings').onclick = async ()=>{
+  $('#cfgStatus').innerHTML = '<b>状态</b><span>正在检测…</span>';
+  $('#cfgMask').classList.add('show');
+  try{
+    const [inbox, engine, health] = await Promise.all([
+      api('/api/inbox'), api('/api/engine'), api('/api/health')
+    ]);
+    $('#cfgInbox').value = inbox.path || '';
+    $('#cfgStatus').innerHTML = `
+      <b>CAD 引擎</b><span>${engine.found ? '已就绪：' + esc(engine.path) : '未找到 accoreconsole（仅支持 DXF/图片）'}</span>
+      <b>桌面环境</b><span>${health.cad_desktop_ok ? '正常（可切到 AutoCAD 插入）' : '异常（' + esc(health.desktop || '未知') + '，无法操作 CAD）'}</span>
+      <b>入库队列</b><span>${inbox.exists ? `${inbox.files} 个待扫描文件` : '目录尚未创建'}</span>`;
+  }catch(e){
+    $('#cfgStatus').innerHTML = `<b>检测失败</b><span>${esc(e.message)}</span>`;
+  }
+};
+$('#cfgClose').onclick = ()=> $('#cfgMask').classList.remove('show');
+$('#cfgMask').onclick = e => { if(e.target === e.currentTarget) $('#cfgMask').classList.remove('show'); };
+$('#cfgSave').onclick = async ()=>{
+  const path = $('#cfgInbox').value.trim();
+  if(!path){ toast('请输入入库目录路径'); return; }
+  try{
+    const r = await api('/api/inbox', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({path})});
+    toast(`入库目录已设为 ${r.path}`);
+    $('#cfgMask').classList.remove('show');
+    await load();
+  }catch(e){ toast('设置失败：' + e.message); }
 };
 
 // ---------------- 分类：新增 ----------------
@@ -874,7 +1010,7 @@ $('#addCat').onclick = async ()=>{
   }catch(e){ toast('新增失败：' + e.message); }
 };
 
-$('#bulkClear').onclick = ()=>{ selected.clear(); renderGrid(); updateBulk(); };
+$('#bulkClear').onclick = ()=>{ selected.clear(); syncSelectionUI(); };
 
 // ---------------- 多选 + 回收站 + 点击空白关闭 ----------------
 $('#selMode').onclick = ()=>{
@@ -885,6 +1021,7 @@ $('#selMode').onclick = ()=>{
 
 async function renderRecycle(){
   recycleView = true;
+  renderCats();
   $('#gridbar').style.display = 'flex';
   $('#normGroup').style.display = 'none';
   $('#recGroup').style.display = 'inline';
@@ -959,7 +1096,8 @@ document.addEventListener('keydown', e=>{
   if(e.key === 'Escape'){
     if($('#askMask').classList.contains('show')){ $('#askMask').classList.remove('show'); return; }
     if($('#dlgMask').classList.contains('show')){ $('#dlgMask').classList.remove('show'); return; }
-    selected.clear(); renderGrid(); updateBulk(); $('#detail').classList.remove('open');
+    if($('#cfgMask').classList.contains('show')){ $('#cfgMask').classList.remove('show'); return; }
+    selected.clear(); syncSelectionUI(); $('#detail').classList.remove('open');
   }
 });
 
@@ -987,6 +1125,7 @@ setInterval(async ()=>{
     lastEventTs = sig;
     if(e.type === 'ingest'){
       if(e.status === 'ok'){ toast(`已入库：${e.file}`); load(); }
+      else if(e.status === 'restored'){ toast(`已从回收站恢复：${e.file}`); load(); }
       else if(e.status === 'duplicate'){ toast(`重复，已跳过：${e.file}`); }
       else if(e.status === 'error'){ toast(`入库失败：${e.file} — ${e.reason || e.note || ''}`, 5000); }
     }else if(e.type === 'engine'){

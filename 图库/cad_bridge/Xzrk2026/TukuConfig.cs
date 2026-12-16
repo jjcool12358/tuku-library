@@ -127,7 +127,10 @@ namespace MyToolBox
             sb.AppendLine($"  \"created_at\": \"{DateTime.Now:yyyy-MM-dd HH:mm:ss}\"");
             sb.AppendLine("}");
 
-            File.WriteAllText(jsonPath, sb.ToString(), new UTF8Encoding(false));
+            string tmpPath = jsonPath + ".tmp";
+            File.WriteAllText(tmpPath, sb.ToString(), new UTF8Encoding(false));
+            if (File.Exists(jsonPath)) File.Delete(jsonPath);
+            File.Move(tmpPath, jsonPath);
         }
 
         private static string EscapeJson(string s)

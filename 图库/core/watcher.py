@@ -13,10 +13,11 @@ SETTLE_SECONDS = 1.2   # 文件大小连续这么久不变，才算写完（CAD 
 
 
 class Watcher(threading.Thread):
-    def __init__(self, on_event=None):
+    def __init__(self, on_event=None, lock: threading.Lock | None = None):
         super().__init__(daemon=True, name="tuku-watcher")
         self.stop_flag = threading.Event()
         self.on_event = on_event
+        self.lock = lock
         self.pending: dict[str, tuple[int, float]] = {}
         self.last: dict | None = None
         self.exe = None
@@ -56,9 +57,19 @@ class Watcher(threading.Thread):
             if time.time() - prev[1] < SETTLE_SECONDS:
                 continue
             self.pending.pop(key, None)
-            if db.file_already_done(p):
-                continue
-            r = ingest.ingest_file(p, exe=self.exe)
+            if self.lock is not None:
+                if not self.lock.acquire(blocking=False):
+                    continue
+                try:
+                    if db.file_already_done(p):
+                        continue
+                    r = ingest.ingest_file(p, exe=self.exe)
+                finally:
+                    self.lock.release()
+            else:
+                if db.file_already_done(p):
+                    continue
+                r = ingest.ingest_file(p, exe=self.exe)
             self.last = r
             if self.on_event:
                 self.on_event({"type": "ingest", **r})

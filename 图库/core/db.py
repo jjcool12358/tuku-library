@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS blocks (
   thumb_rel     TEXT,                       -- data/thumbs/xx/hash.png
   category_id   INTEGER REFERENCES categories(id) ON DELETE SET NULL,
   source        TEXT,                       -- xzrk / 手动导入
+  source_dwg    TEXT,                       -- 来源 DWG 文件名（溯源用）
   deleted_at    INTEGER,                    -- 非空=已移入回收站（软删除，可恢复）
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
@@ -119,6 +120,8 @@ def init() -> None:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(blocks)")]
         if "deleted_at" not in cols:
             conn.execute("ALTER TABLE blocks ADD COLUMN deleted_at INTEGER")
+        if "source_dwg" not in cols:
+            conn.execute("ALTER TABLE blocks ADD COLUMN source_dwg TEXT")
         cur = conn.execute("SELECT COUNT(*) FROM categories")
         if cur.fetchone()[0] == 0:
             conn.executemany(
@@ -137,10 +140,11 @@ def now() -> int:
 # ---------------- 查询 ----------------
 
 def list_blocks(q: str = "", category_id: int | None = None,
-                limit: int = 500, offset: int = 0) -> list[sqlite3.Row]:
+                sort: str = "newest", limit: int = 500,
+                offset: int = 0) -> list[sqlite3.Row]:
     sql = """
         SELECT b.*, a.rel_path, a.ext, a.byte_size, a.abs_path, a.status AS asset_status,
-               c.name AS category_name
+               a.note AS note, c.name AS category_name
         FROM blocks b JOIN assets a ON a.id = b.asset_id
         LEFT JOIN categories c ON c.id = b.category_id
         WHERE b.deleted_at IS NULL
@@ -148,15 +152,23 @@ def list_blocks(q: str = "", category_id: int | None = None,
     args: list = []
     if q:
         sql += """ AND (b.display_name LIKE ? OR b.block_name LIKE ?
-                    OR c.name LIKE ? OR IFNULL(b.layer,'') LIKE ?)"""
+                    OR c.name LIKE ? OR IFNULL(b.layer,'') LIKE ?
+                    OR IFNULL(b.source_dwg,'') LIKE ? OR IFNULL(a.note,'') LIKE ?)"""
         like = f"%{q}%"
-        args += [like, like, like, like]
+        args += [like, like, like, like, like, like]
     if category_id:
         ids = subtree_ids(category_id)
         marks = ",".join(["?"] * len(ids))
         sql += f" AND b.category_id IN ({marks})"
         args.extend(ids)
-    sql += " ORDER BY b.created_at DESC, b.id DESC LIMIT ? OFFSET ?"
+    if sort == "name":
+        sql += (" ORDER BY CASE WHEN TRIM(b.display_name)='' THEN 1 ELSE 0 END, "
+                "b.display_name COLLATE NOCASE ASC, b.id DESC")
+    elif sort == "size":
+        sql += " ORDER BY (IFNULL(b.bbox_w, 0) * IFNULL(b.bbox_h, 0)) DESC, b.id DESC"
+    else:
+        sql += " ORDER BY b.created_at DESC, b.id DESC"
+    sql += " LIMIT ? OFFSET ?"
     args += [limit, offset]
     conn = connect()
     try:
@@ -170,7 +182,7 @@ def get_block(block_id: int) -> sqlite3.Row | None:
     try:
         return conn.execute(
             """SELECT b.*, a.rel_path, a.ext, a.byte_size, a.abs_path,
-                      a.content_hash, a.semantic_hash,
+                      a.content_hash, a.semantic_hash, a.note AS note,
                       c.name AS category_name
                FROM blocks b JOIN assets a ON a.id=b.asset_id
                LEFT JOIN categories c ON c.id=b.category_id
@@ -203,7 +215,8 @@ def list_categories() -> list[sqlite3.Row]:
     conn = connect()
     try:
         return conn.execute(
-            """SELECT c.*, (SELECT COUNT(*) FROM blocks b WHERE b.category_id=c.id) AS n
+            """SELECT c.*, (SELECT COUNT(*) FROM blocks b
+                              WHERE b.category_id=c.id AND b.deleted_at IS NULL) AS n
                FROM categories c ORDER BY c.sort_order, c.id"""
         ).fetchall()
     finally:
@@ -393,6 +406,30 @@ def rename_blocks(renames: list[tuple[int, str]]) -> int:
         conn.close()
 
 
+def set_note(block_id: int, note: str) -> None:
+    """更新图块关联资产的备注（图集号、适用工况等）。"""
+    note = (note or "").strip()
+    ts = now()
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT asset_id FROM blocks WHERE id=?", (block_id,)
+        ).fetchone()
+        if not row:
+            return
+        conn.execute(
+            "UPDATE assets SET note=?, updated_at=? WHERE id=?",
+            (note, ts, row["asset_id"]),
+        )
+        conn.execute(
+            "UPDATE blocks SET updated_at=? WHERE id=?",
+            (ts, block_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def set_category(block_id: int, category_id: int | None) -> None:
     conn = connect()
     try:
@@ -439,7 +476,7 @@ def list_deleted_blocks() -> list[sqlite3.Row]:
     try:
         return conn.execute(
             """SELECT b.*, a.rel_path, a.ext, a.byte_size, a.abs_path,
-                       c.name AS category_name
+                       a.note AS note, c.name AS category_name
                 FROM blocks b JOIN assets a ON a.id = b.asset_id
                 LEFT JOIN categories c ON c.id = b.category_id
                 WHERE b.deleted_at IS NOT NULL
@@ -465,12 +502,78 @@ def restore_blocks(block_ids: list[int]) -> int:
 
 
 def purge_blocks(block_ids: list[int]) -> int:
-    """彻底删除（从回收站永久移除记录，磁盘文件仍保留）。"""
+    """彻底删除（从回收站永久移除记录，并清理孤立 assets/file_state，磁盘文件仍保留）。"""
+    if not block_ids:
+        return 0
     conn = connect()
     try:
         conn.executemany("DELETE FROM blocks WHERE id=?", [(i,) for i in block_ids])
+        orphans = [
+            r[0] for r in conn.execute(
+                "SELECT id FROM assets WHERE id NOT IN (SELECT DISTINCT asset_id FROM blocks)"
+            ).fetchall()
+        ]
+        if orphans:
+            marks = ",".join(["?"] * len(orphans))
+            conn.execute(f"DELETE FROM file_state WHERE asset_id IN ({marks})", orphans)
+            conn.execute(f"DELETE FROM assets WHERE id IN ({marks})", orphans)
         conn.commit()
         return len(block_ids)
+    finally:
+        conn.close()
+
+
+def find_blocks_by_asset(asset_id: int) -> list[sqlite3.Row]:
+    """查询某资产关联的所有 blocks（含软删除）。"""
+    conn = connect()
+    try:
+        return conn.execute(
+            "SELECT id, display_name, source_dwg, deleted_at FROM blocks WHERE asset_id=?",
+            (asset_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def restore_asset_blocks(asset_id: int, display_name: str = "", source_dwg: str = "") -> int:
+    """恢复某资产下处于回收站的图块，并在原字段为空或占位名时补全元数据。"""
+    ts = now()
+    display_name = (display_name or "").strip()
+    source_dwg = (source_dwg or "").strip()
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, display_name, source_dwg FROM blocks WHERE asset_id=? AND deleted_at IS NOT NULL",
+            (asset_id,),
+        ).fetchall()
+        for r in rows:
+            cur_name = (r["display_name"] or "").strip()
+            new_name = r["display_name"]
+            if display_name and (not cur_name or cur_name.upper().startswith("XZRK")):
+                new_name = display_name
+            cur_src = (r["source_dwg"] or "").strip()
+            new_src = source_dwg if (source_dwg and not cur_src) else r["source_dwg"]
+            conn.execute(
+                "UPDATE blocks SET deleted_at=NULL, display_name=?, source_dwg=?, updated_at=? WHERE id=?",
+                (new_name, new_src, ts, r["id"]),
+            )
+        conn.commit()
+        return len(rows)
+    finally:
+        conn.close()
+
+
+def delete_orphan_asset(asset_id: int) -> None:
+    """若某资产已无任何 blocks 引用，则清理该孤立资产及 file_state 记录。"""
+    conn = connect()
+    try:
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM blocks WHERE asset_id=?", (asset_id,)
+        ).fetchone()[0]
+        if cnt == 0:
+            conn.execute("DELETE FROM file_state WHERE asset_id=?", (asset_id,))
+            conn.execute("DELETE FROM assets WHERE id=?", (asset_id,))
+            conn.commit()
     finally:
         conn.close()
 

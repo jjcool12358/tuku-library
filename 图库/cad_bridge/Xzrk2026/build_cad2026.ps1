@@ -6,7 +6,16 @@
 # 可选：加 -IncludeNet48      ->  同时产出 插件\net48\Xzrk.dll (AutoCAD 2020~2024)
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
-$compiler=Join-Path $env:TEMP 'tuku-roslyn-4.8.0\tasks\netcore\bincore\csc.dll'
+$compilerRoot=Join-Path $env:TEMP 'tuku-roslyn-4.8.0'
+$compiler=Join-Path $compilerRoot 'tasks\netcore\bincore\csc.dll'
+if(!(Test-Path -LiteralPath $compiler)){
+  Write-Host '[setup] 未检测到 Roslyn 4.8.0，正在自动下载 Microsoft.Net.Compilers.Toolset...'
+  $zip=Join-Path $env:TEMP 'tuku-roslyn-4.8.0.zip'
+  Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Net.Compilers.Toolset/4.8.0' -OutFile $zip -UseBasicParsing
+  if(Test-Path -LiteralPath $compilerRoot){ Remove-Item -LiteralPath $compilerRoot -Recurse -Force }
+  Expand-Archive -LiteralPath $zip -DestinationPath $compilerRoot -Force
+  Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+}
 if(!(Test-Path -LiteralPath $compiler)){ throw "compiler not found: $compiler" }
 $sources=@('TukuConfig.cs','DetailClusterEngine.cs','DxfTransferService.cs','BatchPreviewForm.cs','TukuCommands.cs')
 foreach($name in $sources){

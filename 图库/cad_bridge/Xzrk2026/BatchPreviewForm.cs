@@ -506,15 +506,18 @@ namespace MyToolBox
                     ObjectId[] cleanIds = item.EntityIds.Where(id => !previewIds.Contains(id)).ToArray();
                     if (cleanIds.Length == 0) continue;
 
-                    string outPath = DxfTransferService.ExportToDxf(_doc.Database, cleanIds, item.BasePointWcs, _inboxDir, item.Name, out string errMsg);
+                    string reservedPath = DxfTransferService.ReserveOutputPath(_inboxDir, item.Name);
+                    // 先原子写 .json 再导出 .dxf，避免后台轮询在 .dxf 落地瞬间读不到元数据
+                    TukuConfig.WriteMetaJson(reservedPath, item, _sourceDwgName);
+                    string outPath = DxfTransferService.ExportToDxfPath(_doc.Database, cleanIds, item.BasePointWcs, reservedPath, out string errMsg);
                     if (outPath != null)
                     {
-                        TukuConfig.WriteMetaJson(outPath, item, _sourceDwgName);
                         okCount++;
                         _doc.Editor.WriteMessage($"\n[xzrk] 已入库 [{item.Index}]: {Path.GetFileName(outPath)}");
                     }
                     else
                     {
+                        try { File.Delete(Path.ChangeExtension(reservedPath, ".json")); } catch { }
                         _doc.Editor.WriteMessage($"\n[xzrk] 导出失败 [{item.Index}] {item.Name}: {errMsg}");
                     }
                 }

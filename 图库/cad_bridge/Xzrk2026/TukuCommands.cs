@@ -104,24 +104,27 @@ namespace MyToolBox
                         : overallBounds.MinPoint;
 
                     string extractedName = DetailClusterEngine.ExtractSingleTitle(db, selectedIds, out bool hasTitle);
-                    string outPath = DxfTransferService.ExportToDxf(db, selectedIds, baseWcs, inboxDir, extractedName, out string errMsg);
+                    string reservedPath = DxfTransferService.ReserveOutputPath(inboxDir, extractedName);
+                    DetailItem singleItem = new DetailItem
+                    {
+                        Index = 1,
+                        Name = Path.GetFileNameWithoutExtension(reservedPath),
+                        HasExtractedTitle = hasTitle,
+                        DetectMode = "单件入库",
+                        Bounds = overallBounds,
+                        EntityIds = selectedIds.ToList(),
+                        BasePointWcs = baseWcs
+                    };
+                    // 先原子写 .json 再导出 .dxf，避免后台轮询在 .dxf 落地瞬间读不到元数据
+                    TukuConfig.WriteMetaJson(reservedPath, singleItem, Path.GetFileName(doc.Name));
+                    string outPath = DxfTransferService.ExportToDxfPath(db, selectedIds, baseWcs, reservedPath, out string errMsg);
                     if (outPath != null)
                     {
-                        DetailItem singleItem = new DetailItem
-                        {
-                            Index = 1,
-                            Name = Path.GetFileNameWithoutExtension(outPath),
-                            HasExtractedTitle = hasTitle,
-                            DetectMode = "单件入库",
-                            Bounds = overallBounds,
-                            EntityIds = selectedIds.ToList(),
-                            BasePointWcs = baseWcs
-                        };
-                        TukuConfig.WriteMetaJson(outPath, singleItem, Path.GetFileName(doc.Name));
                         ed.WriteMessage($"\n[xzrk] 已完成单件大样入库: {outPath}" + (hasTitle ? "" : "（未检测到图名，已按时间戳命名）"));
                     }
                     else
                     {
+                        try { File.Delete(Path.ChangeExtension(reservedPath, ".json")); } catch { }
                         ed.WriteMessage($"\n[xzrk] 导出失败: {errMsg}");
                     }
                     return;
