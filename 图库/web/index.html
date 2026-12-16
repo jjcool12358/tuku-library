@@ -71,7 +71,14 @@
     border-bottom:1px solid var(--line); padding:6px}
   .card img{max-width:100%; max-height:100%; object-fit:contain}
   .card .meta{padding:8px 10px}
-  .card .name{font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .card .name{font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    border-radius:4px; padding:1px 3px; margin:-1px -3px; cursor:text}
+  .card .name:hover{background:#f2f4f7; color:var(--brand)}
+  .inline-name-edit{
+    width:100%; height:22px; font-size:13px; font-weight:600; font-family:inherit;
+    padding:0 4px; border:1px solid var(--brand); border-radius:4px; outline:none;
+    background:#fff; color:var(--text);
+  }
   .card .sub{font-size:11px; color:var(--muted); margin-top:2px; display:flex; gap:8px}
   .badge{
     position:absolute; top:6px; left:6px; font-size:11px; padding:1px 6px; border-radius:4px;
@@ -109,8 +116,9 @@
   .toast.show{opacity:1; transform:none}
   .bulkbar{
     position:fixed; left:50%; bottom:18px; transform:translateX(-50%) translateY(10px);
-    background:#1f2933; color:#fff; border-radius:8px; padding:8px 10px; display:none;
+    background:#1f2933; color:#fff; border-radius:8px; padding:8px 12px; display:none;
     align-items:center; gap:8px; z-index:15; box-shadow:0 6px 24px rgba(16,24,40,.24);
+    flex-wrap:wrap; max-width:94vw;
   }
   .bulkbar.show{display:flex; transform:translateX(-50%)}
   .bulkbar select{height:28px; border-radius:4px; border:0; padding:0 6px; font-size:12px}
@@ -244,13 +252,13 @@
 
 <div class="bulkbar" id="bulkbar">
   <span id="bulkN">已选 0 项</span>
-  <select id="bulkCat"></select>
-  <button class="btn primary" id="bulkMove">移到此分类</button>
-  <button class="btn primary" id="bulkInsert">插入到 CAD</button>
-  <label class="insopt">比例 <input id="bulkScale" type="number" value="1" min="0.01" step="0.1"></label>
-  <label class="insopt">旋转° <input id="bulkRot" type="number" value="0" step="5"></label>
+  <button class="btn primary" id="bulkInsert">插入 CAD</button>
+  <label class="insopt" style="color:rgba(255,255,255,.8)">比例 <input id="bulkScale" type="number" value="1" min="0.01" step="0.1"></label>
+  <label class="insopt" style="color:rgba(255,255,255,.8)">旋转° <input id="bulkRot" type="number" value="0" step="5"></label>
+  <button class="btn ghost" id="bulkMove">移动到分类</button>
   <button class="btn ghost" id="bulkRename">批量重命名</button>
   <button class="btn ghost" id="bulkDel">删除</button>
+  <button class="btn ghost" id="bulkDetail" style="display:none">详情/备注</button>
   <button class="btn ghost" id="bulkClear">取消</button>
 </div>
 
@@ -359,7 +367,7 @@
 <script>
 const $ = s => document.querySelector(s);
 let items = [], cats = [], selected = new Set(), currentCat = null, currentDetail = null, unnamedOnly = false;
-let multiMode = false, recycleView = false, recycleItems = [], inserting = false;
+let multiMode = false, recycleView = false, recycleItems = [], inserting = false, lastClickedId = null;
 
 async function api(url, opt){
   const r = await fetch(url, opt);
@@ -599,8 +607,6 @@ function renderCats(){
   $('#catUnnamed').classList.toggle('active', unnamedOnly && !recycleView);
   $('#catRecycle').classList.toggle('active', recycleView);
   $('#nUnnamed').textContent = st.unnamed;
-  $('#bulkCat').innerHTML = `<option value="">未分类</option>` +
-    flatCats().map(c=>`<option value="${c.id}">${esc(catPath(c))}</option>`).join('');
 }
 
 $('#catUnnamed').onclick = ()=>{
@@ -628,6 +634,63 @@ function syncSelectionUI(){
   updateBulk();
 }
 
+function startInlineRename(it, nameEl, cardEl){
+  if(nameEl.querySelector('input')) return;
+  const oldTitle = titleOf(it);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'inline-name-edit';
+  input.value = isUnnamed(it) ? '' : (it.display_name || '');
+  input.placeholder = '输入大样名称';
+  nameEl.textContent = '';
+  nameEl.appendChild(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const finish = async (save)=>{
+    if(done) return;
+    done = true;
+    const val = input.value.trim();
+    const prev = isUnnamed(it) ? '' : (it.display_name || '').trim();
+    if(save && val !== prev){
+      try{
+        await api(`/api/items/${it.id}`, {
+          method:'PATCH', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({display_name: val})
+        });
+        it.display_name = val;
+        const badge = cardEl.querySelector('.badge');
+        if(isUnnamed(it) && !badge){
+          const b = document.createElement('span');
+          b.className = 'badge';
+          b.textContent = '待命名';
+          cardEl.prepend(b);
+        } else if(!isUnnamed(it) && badge){
+          badge.remove();
+        }
+        window.statsData = await api('/api/stats');
+        renderCats();
+        $('#pathbar').textContent = `共 ${window.statsData.total} 个图块 · 待命名 ${window.statsData.unnamed}`;
+        toast(val ? `已改名为「${val}」` : '已清空名称');
+      }catch(err){
+        toast('改名失败：' + err.message);
+      }
+    }
+    nameEl.textContent = titleOf(it);
+    nameEl.title = titleOf(it) + '（单击可直接编辑）';
+  };
+
+  ['click', 'mousedown', 'dblclick'].forEach(ev=>{
+    input.addEventListener(ev, e=> e.stopPropagation());
+  });
+  input.addEventListener('keydown', e=>{
+    if(e.key === 'Enter'){ e.preventDefault(); finish(true); }
+    else if(e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); finish(false); }
+  });
+  input.addEventListener('blur', ()=> finish(true));
+}
+
 function renderGrid(){
   const g = $('#grid');
   const list = visibleList();
@@ -643,31 +706,42 @@ function renderGrid(){
         ? `<img loading="lazy" src="/thumb/${it.thumb_rel}" alt="">`
         : `<span style="color:#98a2b3;font-size:12px">无预览</span>`}</div>
       <div class="meta">
-        <div class="name" title="${esc(titleOf(it))}">${esc(titleOf(it))}</div>
+        <div class="name" title="${esc(titleOf(it))}（单击可直接编辑）">${esc(titleOf(it))}</div>
         <div class="sub"><span>${it.category_name || '未分类'}</span><span>${it.unit || ''}</span></div>
       </div>
     </div>`).join('');
 
   g.querySelectorAll('.card').forEach(el=>{
+    const id = Number(el.dataset.id);
+    const nameEl = el.querySelector('.name');
+    nameEl.onclick = e => {
+      e.stopPropagation();
+      const it = items.find(x=>x.id===id);
+      if(it) startInlineRename(it, nameEl, el);
+    };
+    nameEl.ondblclick = e => e.stopPropagation();
+
     el.onclick = e => {
-      const id = Number(el.dataset.id);
+      if(e.target.closest('.name') || e.target.closest('.inline-name-edit')) return;
       if(multiMode || e.ctrlKey || e.metaKey){
         selected.has(id) ? selected.delete(id) : selected.add(id);
-      } else if(e.shiftKey && currentDetail){
+      } else if(e.shiftKey && lastClickedId){
         const ids = list.map(x=>x.id);
-        const a = ids.indexOf(currentDetail), b = ids.indexOf(id);
+        const a = ids.indexOf(lastClickedId), b = ids.indexOf(id);
         if(a>=0 && b>=0){ selected.clear();
           for(let i=Math.min(a,b); i<=Math.max(a,b); i++) selected.add(ids[i]); }
       } else {
-        selected.clear(); selected.add(id); openDetail(id);
+        if(selected.size === 1 && selected.has(id)) selected.clear();
+        else { selected.clear(); selected.add(id); }
       }
+      lastClickedId = id;
       syncSelectionUI();
     };
     el.ondblclick = () => {
       const {scale, rot} = getInsertOpts();
-      insertIds([Number(el.dataset.id)], scale, rot);
+      insertIds([id], scale, rot);
     };
-    el.onmouseenter = ev => { const it = items.find(x=>x.id===Number(el.dataset.id)); if(it) showHover(it, ev.clientX, ev.clientY); };
+    el.onmouseenter = ev => { const it = items.find(x=>x.id===id); if(it) showHover(it, ev.clientX, ev.clientY); };
     el.onmousemove = ev => positionHover(ev.clientX, ev.clientY);
     el.onmouseleave = hideHover;
   });
@@ -677,8 +751,13 @@ function esc(s){ return (s||'').replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','
 
 function updateBulk(){
   const b = $('#bulkbar');
-  if(!recycleView && selected.size > 1){ b.classList.add('show'); $('#bulkN').textContent = `已选 ${selected.size} 项`; }
-  else b.classList.remove('show');
+  if(!recycleView && selected.size >= 1){
+    b.classList.add('show');
+    $('#bulkN').textContent = `已选 ${selected.size} 项`;
+    $('#bulkDetail').style.display = selected.size === 1 ? '' : 'none';
+  } else {
+    b.classList.remove('show');
+  }
 }
 
 // ---------------- 批量重命名 ----------------
@@ -882,11 +961,21 @@ $('#dDel').onclick = async ()=>{
 };
 
 $('#bulkMove').onclick = async ()=>{
-  const v = $('#bulkCat').value;
-  const name = v ? cats.find(c=>c.id==v).name : '未分类';
-  await api('/api/bulk', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ids:[...selected], action:'category', category_id: v?Number(v):null, category_name:name})});
-  selected.clear(); await load(); toast('已归类');
+  if(!selected.size) return;
+  const opts = [{v:'', t:'未分类'}].concat(
+    flatCats().map(c=>({v:String(c.id), t:catPath(c)})));
+  const v = await askSelect(`将选中的 ${selected.size} 项移动到分类`, opts);
+  if(v === null) return;
+  const name = v ? (cats.find(c=>c.id===Number(v))?.name || '目标分类') : '未分类';
+  try{
+    await api('/api/bulk', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ids:[...selected], action:'category', category_id: v?Number(v):null, category_name:name})});
+    selected.clear(); await load(); toast(`已移动到「${name}」`);
+  }catch(err){ toast('移动失败：' + err.message); }
+};
+
+$('#bulkDetail').onclick = ()=>{
+  if(selected.size === 1) openDetail([...selected][0]);
 };
 
 $('#bulkDel').onclick = async ()=>{
