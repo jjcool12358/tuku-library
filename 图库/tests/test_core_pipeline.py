@@ -273,6 +273,9 @@ class CorePipelineTests(unittest.TestCase):
         self.assertTrue(cad._has_zone_identifier(dll))
         resolved = cad._prepare_loadable_dll(dll)
         self.assertFalse(cad._has_zone_identifier(resolved))
+        self.assertFalse(cad._has_zone_identifier(dll))
+        self.assertEqual(resolved.read_bytes(), b"MZ_FAKE_DLL")
+        self.assertIn("tuku", str(resolved))
 
 
 if __name__ == "__main__":

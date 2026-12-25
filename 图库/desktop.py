@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import json
+import os
 import sys
 import tempfile
 import time
@@ -28,6 +30,30 @@ def _alert(msg: str, title: str = WINDOW_TITLE) -> None:
         ctypes.windll.user32.MessageBoxW(0, str(msg), str(title), 0x30)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _unblock_tree(root: Path) -> None:
+    """在加载任何 .NET/pythonnet/WebView2 程序集前，解除内置 DLL 的下载标记（Zone.Identifier）。"""
+    if os.name != "nt":
+        return
+    try:
+        fn = ctypes.windll.kernel32.DeleteFileW
+        fn.argtypes = [wintypes.LPCWSTR]
+        fn.restype = wintypes.BOOL
+    except Exception:  # noqa: BLE001
+        return
+    for sub in ("_internal", "插件"):
+        d = root / sub
+        if not d.is_dir():
+            continue
+        try:
+            for dll in d.rglob("*.dll"):
+                try:
+                    fn(f"{dll}:Zone.Identifier")
+                except OSError:
+                    continue
+        except OSError:
+            continue
 
 
 def _exe_dir() -> Path:
@@ -197,8 +223,10 @@ def _run_smoke(server) -> int:
 
 def _run_main() -> int:
     is_smoke = "--smoke" in sys.argv
+    exe_dir = _exe_dir()
+    _unblock_tree(exe_dir)
     if getattr(sys, "frozen", False):
-        index_html = _exe_dir() / "web" / "index.html"
+        index_html = exe_dir / "web" / "index.html"
         if not index_html.is_file():
             msg = (
                 "未找到界面文件（web/index.html）。\n"
@@ -260,13 +288,13 @@ def _run_main() -> int:
 
             webbrowser.open(_url(server))
         return 0
-    server.start_server_background()
+    flask_thread = server.start_server_background()
     if not _wait_server_ready(server):
         print("[desktop] 服务未就绪，降级浏览器。", flush=True)
         import webbrowser
 
         webbrowser.open(_url(server))
-        server.run_server()
+        flask_thread.join()
         return 0
 
     g = _load_geometry(config)
@@ -288,7 +316,7 @@ def _run_main() -> int:
         import webbrowser
 
         webbrowser.open(_url(server))
-        server.run_server()
+        flask_thread.join()
     return 0
 
 

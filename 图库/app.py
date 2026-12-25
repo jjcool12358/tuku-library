@@ -452,9 +452,11 @@ def run_server() -> None:
     app.run(host="127.0.0.1", port=PORT, debug=False, use_reloader=False, threaded=True)
 
 
-def start_server_background() -> None:
+def start_server_background() -> threading.Thread:
     """在后台线程里启动 Flask（窗口版用：主线程留给原生窗口）。"""
-    threading.Thread(target=run_server, daemon=True, name="tuku-flask").start()
+    t = threading.Thread(target=run_server, daemon=True, name="tuku-flask")
+    t.start()
+    return t
 
 
 def _focus_existing_page() -> bool:

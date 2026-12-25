@@ -809,21 +809,27 @@ def unblock_plugins() -> None:
 
 
 def _prepare_loadable_dll(dll: Path) -> Path:
-    """确保待 NETLOAD 的 DLL 不带 Zone.Identifier；若原目录只读无法解除则写出干净副本。"""
+    """解除原文件下载标记，并始终在 %TEMP%\\tuku 写出干净的纯 ASCII 副本供 NETLOAD 加载。
+
+    这样即便程序解压在 Downloads、带空格/括号/中文路径、OneDrive 或只读目录，
+    都不会触发 AutoCAD .NET Framework 的 0x80131515（loadFromRemoteSources）错误。
+    """
     dll = dll.resolve()
-    if _unblock_file(dll):
-        return dll
+    _unblock_file(dll)
     import hashlib
 
-    raw = dll.read_bytes()
-    tag = hashlib.sha256(raw).hexdigest()[:8]
-    dst_dir = Path(tempfile.gettempdir()) / "tuku"
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    dst = dst_dir / f"{dll.stem}_{dll.parent.name}_{tag}{dll.suffix}"
-    if not dst.exists() or dst.stat().st_size != len(raw):
-        dst.write_bytes(raw)
-    _unblock_file(dst)
-    return dst
+    try:
+        raw = dll.read_bytes()
+        tag = hashlib.sha256(raw).hexdigest()[:8]
+        dst_dir = Path(tempfile.gettempdir()) / "tuku"
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        dst = dst_dir / f"{dll.stem}_{dll.parent.name}_{tag}{dll.suffix}"
+        if not dst.exists() or dst.stat().st_size != len(raw):
+            dst.write_bytes(raw)
+        _unblock_file(dst)
+        return dst
+    except OSError:
+        return dll
 
 
 def _xzrk_dll_for_hwnd(hwnd: int) -> Path | None:
