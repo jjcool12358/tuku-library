@@ -28,11 +28,20 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install ezdxf pymupdf flask pillow pywebview pywin32 pyinstaller
+          pip install ezdxf "pymupdf>=1.24,<2" flask pillow pywebview pywin32 pyinstaller
 
       - name: Build portable executable
         working-directory: 图库
         run: python 打包.py
+
+      - name: Smoke test executable
+        shell: pwsh
+        run: |
+          $exe = "图库/dist/TukuLibrary/结构图库.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--smoke" -WorkingDirectory (Split-Path $exe) -Wait -PassThru
+          $log = "图库/dist/TukuLibrary/data/server.log"
+          if (Test-Path $log) { Get-Content $log -Encoding UTF8 }
+          if ($p.ExitCode -ne 0) { throw "Smoke test failed with exit code $($p.ExitCode)" }
 
       - name: Package zip
         shell: pwsh
