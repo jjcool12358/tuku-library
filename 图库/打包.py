@@ -23,6 +23,8 @@ BUILD = BASE / "build" / "tuku"
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     # 1. 暂存旧 data（PyInstaller 会清空 dist 输出目录）
     stash = None
     if (DIST / "data").exists():
