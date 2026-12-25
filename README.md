@@ -6,6 +6,14 @@
 - **入库/插入插件**：AutoCAD 原生 C# 插件（`图库/cad_bridge/`），命令 `XZRK`（框选入库）、`XZDC`（回插队列）
 - **数据**：全部存放在程序目录的 `data/` 下，拷走整个目录即可迁移
 
+## 下载使用（普通用户，免装 Python）
+
+无需安装 Python，也不用配置服务器，全部功能在本地离线运行：
+
+1. 前往 [Releases 最新版本](https://github.com/jjcool12358/tuku-library/releases/latest) 下载 `TukuLibrary-Windows.zip`
+2. 解压到任意文件夹（不要放在需要管理员权限的目录）
+3. 双击 `结构图库.exe` 即可打开独立桌面窗口使用
+
 ## 目录
 
 ```
