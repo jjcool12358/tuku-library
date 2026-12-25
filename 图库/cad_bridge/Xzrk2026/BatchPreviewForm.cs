@@ -443,6 +443,12 @@ namespace MyToolBox
                 }
                 else
                 {
+                    // 按先行后列、从左到右重新排序并重编号，确保夹点微调后顺序依然正确
+                    _items = DetailClusterEngine.SortRowMajor(_items);
+                    for (int i = 0; i < _items.Count; i++)
+                    {
+                        _items[i].Index = i + 1;
+                    }
                     // 确保范围框与中心编号全部重绘对齐到最新位置
                     ErasePreviewEntitiesFromCanvas();
                     RebuildPreviewEntitiesOnCanvas();
@@ -500,6 +506,7 @@ namespace MyToolBox
                 ErasePreviewEntitiesFromCanvas();
 
                 var toExport = _items.Where(x => x.IsChecked && x.HasGeometry && x.EntityIds.Count > 0).ToList();
+                long batchTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 int okCount = 0;
                 foreach (var item in toExport)
                 {
@@ -508,7 +515,7 @@ namespace MyToolBox
 
                     string reservedPath = DxfTransferService.ReserveOutputPath(_inboxDir, item.Name);
                     // 先原子写 .json 再导出 .dxf，避免后台轮询在 .dxf 落地瞬间读不到元数据
-                    TukuConfig.WriteMetaJson(reservedPath, item, _sourceDwgName);
+                    TukuConfig.WriteMetaJson(reservedPath, item, _sourceDwgName, batchTime);
                     string outPath = DxfTransferService.ExportToDxfPath(_doc.Database, cleanIds, item.BasePointWcs, reservedPath, out string errMsg);
                     if (outPath != null)
                     {

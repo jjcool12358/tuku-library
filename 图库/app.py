@@ -120,6 +120,30 @@ def api_bulk():
     return jsonify({"ok": True, "n": n})
 
 
+@app.post("/api/cad-ingest")
+def api_cad_ingest():
+    """切换到 AutoCAD 前台并启动 XZRK 框选入库命令。"""
+    try:
+        inbox = config.inbox_path()
+        try:
+            inbox.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        config.save_inbox_shared(str(inbox))
+        r = cad.start_xzrk_in_cad()
+        if r.get("ok"):
+            log({"type": "edit", "msg": "已切到 CAD 并启动 XZRK：请框选要入库的大样"})
+            return jsonify({"ok": True, "doc": r.get("doc", "")})
+        log({"type": "error", "msg": f"启动入库失败：{r.get('error', '未知原因')}"})
+        return jsonify({"ok": False, "error": r.get("error", "启动入库失败")}), 409
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        tb = traceback.format_exc()
+        print(f"[cad-ingest] 未捕获异常:\n{tb}", flush=True)
+        log({"type": "error", "msg": f"启动入库异常：{type(e).__name__}: {e}"})
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"}), 500
+
+
 @app.post("/api/insert")
 def api_insert():
     """插入入口：整体 try 兜底，任何异常都返回 JSON（含 traceback 写日志），

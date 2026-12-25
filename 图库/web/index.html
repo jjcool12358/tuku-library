@@ -64,6 +64,7 @@
   .card{
     background:var(--panel); border:1px solid var(--line); border-radius:8px;
     overflow:hidden; cursor:pointer; position:relative; transition:box-shadow .12s,transform .12s;
+    user-select:none;
   }
   .card:hover{box-shadow:var(--shadow); transform:translateY(-1px)}
   .card.sel{border-color:var(--brand); box-shadow:0 0 0 2px var(--brand-soft)}
@@ -77,7 +78,7 @@
   .inline-name-edit{
     width:100%; height:22px; font-size:13px; font-weight:600; font-family:inherit;
     padding:0 4px; border:1px solid var(--brand); border-radius:4px; outline:none;
-    background:#fff; color:var(--text);
+    background:#fff; color:var(--text); user-select:text;
   }
   .card .sub{font-size:11px; color:var(--muted); margin-top:2px; display:flex; gap:8px}
   .badge{
@@ -157,6 +158,12 @@
   .hover-preview{
     position:fixed; z-index:40; pointer-events:none; background:#1e1e1e; border:1px solid #334155;
     border-radius:10px; padding:6px; box-shadow:0 12px 40px rgba(16,24,40,.32);
+    opacity:0; visibility:hidden; transform:scale(.96);
+    transition:opacity .15s ease, transform .15s ease, visibility 0s linear .15s;
+  }
+  .hover-preview.show{
+    opacity:1; visibility:visible; transform:scale(1);
+    transition:opacity .18s ease, transform .18s ease, visibility 0s linear 0s;
   }
   .hover-preview img{display:block; max-width:320px; max-height:320px; border-radius:6px}
   .gridbar .mini.active{background:var(--brand-soft); border-color:var(--brand); color:var(--brand); font-weight:600}
@@ -173,8 +180,9 @@
     <h1>结构图库</h1>
     <div class="search"><input id="q" placeholder="搜名称、块名、分类、来源图纸、备注"></div>
     <div class="pathbar" id="pathbar"></div>
+    <button class="btn primary" id="btnAddCad" title="切换到 AutoCAD 并启动 XZRK 框选大样入库">＋ 新增入库</button>
     <button class="btn" id="btnOpen">打开入库文件夹</button>
-    <button class="btn primary" id="btnScan">扫描入库</button>
+    <button class="btn" id="btnScan">扫描入库</button>
     <button class="btn" id="btnThumbs" title="把已有图块补成高清预览图（需本机装 AutoCAD）">重新生成预览图</button>
     <button class="btn" id="btnSettings" title="查看 CAD 引擎状态与修改入库目录">设置</button>
   </header>
@@ -197,6 +205,7 @@
       <span id="multiHint" style="display:none;color:var(--warn)">已开启多选：点图块切换选中，按住 Ctrl 点击也可多选</span>
       <span class="grow"></span>
       <span id="recGroup" style="display:none">
+        <button class="mini" id="recSelAll">全选</button>
         <button class="mini" id="recRestore">恢复所选</button>
         <button class="mini" id="recPurge" style="color:#b02a2a">彻底删除所选</button>
         <button class="mini" id="recBack">返回图库</button>
@@ -248,7 +257,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
-<div class="hover-preview" id="hoverPrev" style="display:none"><img id="hoverImg" alt=""></div>
+<div class="hover-preview" id="hoverPrev"><img id="hoverImg" alt=""></div>
 
 <div class="bulkbar" id="bulkbar">
   <span id="bulkN">已选 0 项</span>
@@ -490,24 +499,42 @@ function titleOf(it){
 function fmtSize(b){ return b > 1048576 ? (b/1048576).toFixed(1)+' MB' : Math.round(b/1024)+' KB'; }
 
 function bigThumb(rel){ return rel ? rel.replace(/\.png$/, '_big.png') : ''; }
-function showHover(it, x, y){
+let hoverTimer = null, hoverPos = {x: 0, y: 0};
+const HOVER_DELAY_MS = 280;
+
+function showHover(it, x, y, cardEl){
+  clearTimeout(hoverTimer);
+  hoverTimer = null;
   const big = it.thumb_rel ? bigThumb(it.thumb_rel) : '';
   if(!big){ hideHover(); return; }
-  const img = $('#hoverImg');
-  img.onerror = ()=>{ img.onerror = null; img.src = '/thumb/' + it.thumb_rel; };
-  img.src = '/thumb/' + big;
-  $('#hoverPrev').style.display = 'block';
-  positionHover(x, y);
+  hoverPos = {x, y};
+  hoverTimer = setTimeout(()=>{
+    hoverTimer = null;
+    if(cardEl && !cardEl.isConnected) return;
+    const hp = $('#hoverPrev');
+    const img = $('#hoverImg');
+    img.onload = ()=>{ if(hp.classList.contains('show')) positionHover(hoverPos.x, hoverPos.y); };
+    img.onerror = ()=>{ img.onerror = null; img.src = '/thumb/' + it.thumb_rel; };
+    img.src = '/thumb/' + big;
+    hp.classList.add('show');
+    positionHover(hoverPos.x, hoverPos.y);
+  }, HOVER_DELAY_MS);
 }
 function positionHover(x, y){
+  hoverPos = {x, y};
   const hp = $('#hoverPrev');
+  if(!hp.classList.contains('show')) return;
   hp.style.left = (x + 16) + 'px';
   hp.style.top = (y + 16) + 'px';
   const r = hp.getBoundingClientRect();
   if(r.right > innerWidth - 8) hp.style.left = (x - r.width - 16) + 'px';
   if(r.bottom > innerHeight - 8) hp.style.top = (y - r.height - 16) + 'px';
 }
-function hideHover(){ $('#hoverPrev').style.display = 'none'; }
+function hideHover(){
+  clearTimeout(hoverTimer);
+  hoverTimer = null;
+  $('#hoverPrev').classList.remove('show');
+}
 
 function renderCats(){
   const st = window.statsData || {total:0, unnamed:0, unclassified:0, by_cat:{}};
@@ -635,6 +662,7 @@ function syncSelectionUI(){
 }
 
 function startInlineRename(it, nameEl, cardEl){
+  hideHover();
   if(nameEl.querySelector('input')) return;
   const oldTitle = titleOf(it);
   const input = document.createElement('input');
@@ -692,6 +720,7 @@ function startInlineRename(it, nameEl, cardEl){
 }
 
 function renderGrid(){
+  hideHover();
   const g = $('#grid');
   const list = visibleList();
 
@@ -725,7 +754,7 @@ function renderGrid(){
       if(e.target.closest('.name') || e.target.closest('.inline-name-edit')) return;
       if(multiMode || e.ctrlKey || e.metaKey){
         selected.has(id) ? selected.delete(id) : selected.add(id);
-      } else if(e.shiftKey && lastClickedId){
+      } else if(e.shiftKey && lastClickedId !== null){
         const ids = list.map(x=>x.id);
         const a = ids.indexOf(lastClickedId), b = ids.indexOf(id);
         if(a>=0 && b>=0){ selected.clear();
@@ -734,14 +763,14 @@ function renderGrid(){
         if(selected.size === 1 && selected.has(id)) selected.clear();
         else { selected.clear(); selected.add(id); }
       }
-      lastClickedId = id;
+      if(!e.shiftKey || lastClickedId === null) lastClickedId = id;
       syncSelectionUI();
     };
     el.ondblclick = () => {
       const {scale, rot} = getInsertOpts();
       insertIds([id], scale, rot);
     };
-    el.onmouseenter = ev => { const it = items.find(x=>x.id===id); if(it) showHover(it, ev.clientX, ev.clientY); };
+    el.onmouseenter = ev => { const it = items.find(x=>x.id===id); if(it) showHover(it, ev.clientX, ev.clientY, el); };
     el.onmousemove = ev => positionHover(ev.clientX, ev.clientY);
     el.onmouseleave = hideHover;
   });
@@ -864,6 +893,7 @@ $('#selAll').onclick = ()=>{
 $('#selNone').onclick = ()=>{ selected.clear(); syncSelectionUI(); };
 
 async function openDetail(id){
+  hideHover();
   currentDetail = id;
   const it = items.find(x=>x.id===id) || await api(`/api/items/${id}`);
   $('#dName').textContent = titleOf(it);
@@ -888,6 +918,7 @@ async function openDetail(id){
 }
 
 async function load(){
+  hideHover();
   const q = $('#q').value.trim();
   const sort = $('#sortSel').value || 'newest';
   const url = `/api/items?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}${currentCat!==null?`&cat=${currentCat}`:''}`;
@@ -904,6 +935,21 @@ async function load(){
 
 $('#q').addEventListener('input', ()=>{ clearTimeout(window._qt); window._qt=setTimeout(load, 180); });
 $('#sortSel').onchange = ()=> load();
+
+$('#btnAddCad').onclick = async ()=>{
+  const b = $('#btnAddCad');
+  b.disabled = true;
+  b.textContent = '切换中…';
+  try{
+    await api('/api/cad-ingest', {method:'POST'});
+    toast('已切到 AutoCAD：请框选要入库的大样（回车单件 / M 批量），完成后将自动入库', 6000);
+  }catch(e){
+    toast('启动入库失败：' + e.message, 6000);
+  }finally{
+    b.disabled = false;
+    b.textContent = '＋ 新增入库';
+  }
+};
 
 $('#btnScan').onclick = async ()=>{
   const b = $('#btnScan'); b.disabled = true; b.textContent = '扫描中…';
@@ -979,6 +1025,7 @@ $('#bulkDetail').onclick = ()=>{
 };
 
 $('#bulkDel').onclick = async ()=>{
+  hideHover();
   if(!confirm(`删除 ${selected.size} 条记录？（磁盘文件保留）`)) return;
   await api('/api/bulk', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({ids:[...selected], action:'delete'})});
@@ -1108,8 +1155,21 @@ $('#selMode').onclick = ()=>{
   $('#multiHint').style.display = multiMode ? 'inline' : 'none';
 };
 
+let recycleLastId = null;
+
+function syncRecycleSelectionUI(){
+  $('#grid').querySelectorAll('.card').forEach(el=>{
+    el.classList.toggle('sel', selected.has(Number(el.dataset.id)));
+  });
+  $('#countInfo').textContent = selected.size
+    ? `回收站 ${recycleItems.length} 项 · 已选 ${selected.size} 项`
+    : `回收站 ${recycleItems.length} 项 · 磁盘文件保留，可恢复`;
+}
+
 async function renderRecycle(){
+  hideHover();
   recycleView = true;
+  recycleLastId = null;
   renderCats();
   $('#gridbar').style.display = 'flex';
   $('#normGroup').style.display = 'none';
@@ -1132,20 +1192,39 @@ async function renderRecycle(){
       </div>
     </div>`).join('');
   g.querySelectorAll('.card').forEach(el=>{
+    const id = Number(el.dataset.id);
     el.onclick = e => {
-      if(e.target.closest('.restore')){ restoreIds([Number(el.dataset.id)]); return; }
-      const id = Number(el.dataset.id);
-      selected.has(id) ? selected.delete(id) : selected.add(id);
-      el.classList.toggle('sel', selected.has(id));
-      $('#countInfo').textContent = `回收站 ${recycleItems.length} 项 · 已选 ${selected.size} 项`;
+      if(e.target.closest('.restore')){ restoreIds([id]); return; }
+      if(e.shiftKey && recycleLastId !== null){
+        const ids = recycleItems.map(x=>x.id);
+        const a = ids.indexOf(recycleLastId), b = ids.indexOf(id);
+        if(a >= 0 && b >= 0){
+          selected.clear();
+          for(let i = Math.min(a, b); i <= Math.max(a, b); i++) selected.add(ids[i]);
+        }
+      } else if(e.ctrlKey || e.metaKey){
+        selected.has(id) ? selected.delete(id) : selected.add(id);
+        recycleLastId = id;
+      } else {
+        if(selected.size === 1 && selected.has(id)){ selected.clear(); recycleLastId = null; }
+        else { selected.clear(); selected.add(id); recycleLastId = id; }
+      }
+      syncRecycleSelectionUI();
     };
-    el.onmouseenter = ev => { const it = recycleItems.find(x=>x.id===Number(el.dataset.id)); if(it) showHover(it, ev.clientX, ev.clientY); };
+    el.onmouseenter = ev => { const it = recycleItems.find(x=>x.id===id); if(it) showHover(it, ev.clientX, ev.clientY, el); };
     el.onmousemove = ev => positionHover(ev.clientX, ev.clientY);
     el.onmouseleave = hideHover;
   });
 }
 
+$('#recSelAll').onclick = ()=>{
+  if(selected.size === recycleItems.length){ selected.clear(); recycleLastId = null; }
+  else { selected = new Set(recycleItems.map(x=>x.id)); }
+  syncRecycleSelectionUI();
+};
+
 async function restoreIds(ids){
+  hideHover();
   try{
     await api('/api/recycle', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ids, action:'restore'})});
@@ -1162,6 +1241,7 @@ async function refreshRecycle(){
 
 $('#recRestore').onclick = ()=>{ if(selected.size) restoreIds([...selected]); };
 $('#recPurge').onclick = async ()=>{
+  hideHover();
   if(!selected.size || !confirm(`彻底删除 ${selected.size} 条记录？（磁盘文件仍保留，无法再恢复）`)) return;
   try{
     await api('/api/recycle', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -1172,6 +1252,10 @@ $('#recPurge').onclick = async ()=>{
 };
 $('#recBack').onclick = async ()=>{ selected.clear(); await load(); };
 $('#catRecycle').onclick = ()=>{ if(!recycleView) renderRecycle(); };
+
+$('main').addEventListener('scroll', hideHover, {passive: true});
+window.addEventListener('blur', hideHover);
+document.addEventListener('mouseleave', hideHover);
 
 // 单击左侧空白区域关闭详情（快速查看其他大样）
 $('main').addEventListener('click', e=>{
@@ -1186,6 +1270,7 @@ document.addEventListener('keydown', e=>{
     if($('#askMask').classList.contains('show')){ $('#askMask').classList.remove('show'); return; }
     if($('#dlgMask').classList.contains('show')){ $('#dlgMask').classList.remove('show'); return; }
     if($('#cfgMask').classList.contains('show')){ $('#cfgMask').classList.remove('show'); return; }
+    if(recycleView){ selected.clear(); recycleLastId = null; syncRecycleSelectionUI(); return; }
     selected.clear(); syncSelectionUI(); $('#detail').classList.remove('open');
   }
 });

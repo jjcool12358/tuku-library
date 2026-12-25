@@ -10,6 +10,7 @@ LibreDWG 只在机器上没有 AutoCAD 时才考虑，见计划文档 2.5。
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -218,7 +219,7 @@ def _exe_of_window(hwnd: int) -> str:
 # ---------------- 找到「用户真正在用的那个桌面」 ----------------
 #
 # 图库服务可能被别的账户/沙箱启动，那时默认桌面是独立的一个
-# （CodexSandboxDesktop-… 之类），EnumWindows 只能看到自己启动的窗口，
+# （沙箱桌面/后台会话桌面等），EnumWindows 只能看到自己启动的窗口，
 # 你的 AutoCAD 窗口一个都看不见——表现就是「明明开着 CAD，却提示未找到」。
 # 修复：先打开交互桌面 WinSta0\Default，把操作线程切过去，
 # 之后枚举窗口、激活、发送按键都在你真实桌面上进行。
@@ -766,3 +767,61 @@ def insert_many_via_command(items: list[dict], scale: float = 1.0,
     print(f"[cad] 已切到 CAD，连续插入 {len(names)} 块", flush=True)
     return {"ok": True, "doc": r.get("doc", ""), "names": names, "mode": r.get("mode"),
             "scale": scale, "rotation": rotation}
+
+
+def _xzrk_dll_for_hwnd(hwnd: int) -> Path | None:
+    """根据当前 AutoCAD 进程路径选择合适的 Xzrk.dll（net8 / net48）。"""
+    exe = _exe_of_window(hwnd)
+    m = re.search(r"autocad\s+(\d{4})", exe, re.IGNORECASE)
+    version = int(m.group(1)) if m else 0
+    flavors = ("net48", "net8") if 2020 <= version < 2025 else ("net8", "net48")
+    for flavor in flavors:
+        p = config.BASE / "插件" / flavor / "Xzrk.dll"
+        if p.exists():
+            return p
+    return None
+
+
+def start_xzrk_in_cad() -> dict:
+    """切到 AutoCAD 前台，必要时自动加载 Xzrk.dll，然后启动 XZRK 框选入库命令。"""
+    def _once() -> dict:
+        ok, hwnd, title = _activate_once()
+        if not ok:
+            if hwnd:
+                return {
+                    "ok": False,
+                    "error": "CAD 窗口找到了，但没法把它切到最前。请手动点一下 AutoCAD 窗口，再点一次新增入库。",
+                }
+            return {"ok": False, "error": _no_cad_hint()}
+        _press(_VK_ESCAPE)
+        time.sleep(0.25)
+        _press(_VK_ESCAPE)
+        time.sleep(0.25)
+        if not _focused_on(hwnd):
+            return {
+                "ok": False,
+                "error": "CAD 没拿到输入焦点，为避免把命令打到别处，这次没发。请手动点一下 AutoCAD 窗口，再点一次新增入库。",
+            }
+        dll = _xzrk_dll_for_hwnd(hwnd)
+        if dll is not None:
+            dll_str = str(dll.resolve()).replace("\\", "/")
+            type_text(f'(if (not (getcname "XZRK")) (command "_.NETLOAD" "{dll_str}")) (princ)', 0.003)
+            time.sleep(0.15)
+            _press(_VK_RETURN)
+            time.sleep(0.4)
+        if not _focused_on(hwnd):
+            return {
+                "ok": False,
+                "error": "AutoCAD 可能弹出了插件加载安全提示，请在 CAD 窗口确认加载后再试。",
+            }
+        type_text("XZRK", 0.006)
+        time.sleep(0.12)
+        _press(_VK_RETURN)
+        return {"ok": True, "doc": title, "dll": str(dll) if dll else ""}
+
+    out = _run_on_user_desktop(_once)
+    if not isinstance(out, dict):
+        return {"ok": False, "error": "CAD 操作没有返回结果"}
+    if out.get("_error"):
+        return {"ok": False, "error": f"无法操作 CAD：{out['_error']}"}
+    return out

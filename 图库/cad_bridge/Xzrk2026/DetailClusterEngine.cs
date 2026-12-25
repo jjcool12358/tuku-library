@@ -304,11 +304,8 @@ namespace MyToolBox
                 groups.AddRange(looseGroups);
                 ResolveMutualEnclosure(groups);
 
-                // 自上到下，从左到右排序
-                groups = groups
-                    .OrderByDescending(g => Math.Round(g.Bounds.MaxPoint.Y / 1500.0))
-                    .ThenBy(g => g.Bounds.MinPoint.X)
-                    .ToList();
+                // 先行后列（自上到下按行聚类），同行内从左到右排序
+                groups = SortRowMajor(groups);
 
                 string tsPrefix = "XZRK" + DateTime.Now.ToString("yyyyMMddHHmmss");
                 for (int i = 0; i < groups.Count; i++)
@@ -332,6 +329,92 @@ namespace MyToolBox
                 tr.Commit();
                 return groups;
             }
+        }
+
+        /// <summary>
+        /// 按“先行后列（自上而下）、同行内从左到右”排序。
+        /// 使用与图元尺寸自适应的 Y 区间重叠 + X 不重叠规则聚类行，避免固定阈值（如 1500mm）导致的串行/按列排序。
+        /// </summary>
+        public static List<DetailItem> SortRowMajor(List<DetailItem> groups)
+        {
+            if (groups == null || groups.Count <= 1)
+                return groups ?? new List<DetailItem>();
+
+            static (double MinY, double MaxY, double CenterY, double Height, double MinX, double MaxX, double Width) Metrics(DetailItem g)
+            {
+                double minY = g.Bounds.MinPoint.Y;
+                double maxY = g.Bounds.MaxPoint.Y;
+                double height = Math.Max(1.0, maxY - minY);
+                double centerY = (minY + maxY) * 0.5;
+                double minX = g.Bounds.MinPoint.X;
+                double maxX = g.Bounds.MaxPoint.X;
+                double width = Math.Max(1.0, maxX - minX);
+                return (minY, maxY, centerY, height, minX, maxX, width);
+            }
+
+            var ordered = groups
+                .OrderByDescending(g => Metrics(g).CenterY)
+                .ThenBy(g => Metrics(g).MinX)
+                .ToList();
+
+            List<List<DetailItem>> rows = new List<List<DetailItem>>();
+
+            foreach (var g in ordered)
+            {
+                var gm = Metrics(g);
+                int bestRowIdx = -1;
+                double bestCenterDiff = double.MaxValue;
+
+                for (int r = 0; r < rows.Count; r++)
+                {
+                    var row = rows[r];
+                    double avgMinY = row.Average(x => Metrics(x).MinY);
+                    double avgMaxY = row.Average(x => Metrics(x).MaxY);
+                    double avgCenterY = (avgMinY + avgMaxY) * 0.5;
+                    double avgH = Math.Max(1.0, avgMaxY - avgMinY);
+
+                    double overlapY = Math.Min(avgMaxY, gm.MaxY) - Math.Max(avgMinY, gm.MinY);
+                    double minH = Math.Min(avgH, gm.Height);
+                    double centerDiff = Math.Abs(gm.CenterY - avgCenterY);
+                    bool yCompatible = (overlapY >= minH * 0.30) || (centerDiff <= minH * 0.40);
+                    if (!yCompatible) continue;
+
+                    bool xConflict = false;
+                    foreach (var existing in row)
+                    {
+                        var em = Metrics(existing);
+                        double overlapX = Math.Min(em.MaxX, gm.MaxX) - Math.Max(em.MinX, gm.MinX);
+                        if (overlapX >= Math.Min(em.Width, gm.Width) * 0.35)
+                        {
+                            xConflict = true;
+                            break;
+                        }
+                    }
+                    if (xConflict) continue;
+
+                    if (centerDiff < bestCenterDiff)
+                    {
+                        bestCenterDiff = centerDiff;
+                        bestRowIdx = r;
+                    }
+                }
+
+                if (bestRowIdx >= 0)
+                {
+                    rows[bestRowIdx].Add(g);
+                }
+                else
+                {
+                    rows.Add(new List<DetailItem> { g });
+                }
+            }
+
+            return rows
+                .OrderByDescending(row => row.Average(x => Metrics(x).CenterY))
+                .SelectMany(row => row
+                    .OrderBy(x => Metrics(x).MinX)
+                    .ThenByDescending(x => Metrics(x).CenterY))
+                .ToList();
         }
 
         private static void ResolveMutualEnclosure(List<DetailItem> groups)

@@ -106,7 +106,7 @@ namespace MyToolBox
             return SelectAndSaveInboxDirectory(ed);
         }
 
-        public static void WriteMetaJson(string dxfPath, DetailItem item, string sourceDwgName)
+        public static void WriteMetaJson(string dxfPath, DetailItem item, string sourceDwgName, long? batchTimeUnix = null)
         {
             string jsonPath = Path.ChangeExtension(dxfPath, ".json");
             string safeTitle = EscapeJson(item.Name);
@@ -123,6 +123,11 @@ namespace MyToolBox
             sb.AppendLine($"  \"width_mm\": {item.WidthMm:F1},");
             sb.AppendLine($"  \"height_mm\": {item.HeightMm:F1},");
             sb.AppendLine($"  \"entity_count\": {item.EntityIds.Count},");
+            sb.AppendLine($"  \"batch_index\": {item.Index},");
+            if (batchTimeUnix.HasValue)
+            {
+                sb.AppendLine($"  \"batch_time\": {batchTimeUnix.Value},");
+            }
             sb.AppendLine($"  \"units\": \"mm\",");
             sb.AppendLine($"  \"created_at\": \"{DateTime.Now:yyyy-MM-dd HH:mm:ss}\"");
             sb.AppendLine("}");

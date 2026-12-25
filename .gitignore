@@ -16,19 +16,17 @@ __pycache__/
 *.pdb
 *.user
 
-# ---- 临时与调研文件 ----
+# ---- 临时与测试图纸（绝不入库） ----
 _review/
 _m0/
-.workbuddy/
-$null
 acad.err
 图库/tests/.tmp/
-.gitstore/
-.git/
+图库/tests/新增入库/
+图库/tests/*.dwg
+图库/tests/*.Dwg
+图库/tests/*.dxf
+图库/tests/*.json
 *_probe.dll
-.gitalt/
-.repo-tmp/
-/w.txt
 
 # ---- 本机运行时与探针（体积大、可重建，不入库）----
 .runtime/

@@ -22,20 +22,35 @@ def _is_placeholder_name(name: str) -> bool:
 def _read_companion_meta(path: Path) -> dict:
     """读取伴生同名 .json 元数据，解析失败静默降级为空字典。"""
     meta_path = path.with_suffix(".json")
+    empty = {"display_name": "", "source_dwg": "", "batch_index": None, "batch_time": None}
     if not meta_path.is_file():
-        return {"display_name": "", "source_dwg": ""}
+        return empty
     try:
         raw = json.loads(meta_path.read_text(encoding="utf-8", errors="ignore"))
         if not isinstance(raw, dict):
-            return {"display_name": "", "source_dwg": ""}
+            return empty
         detail_name = str(raw.get("detail_name") or "").strip()
         source_dwg = str(raw.get("source_dwg") or "").strip()
+        batch_index = None
+        if raw.get("batch_index") is not None:
+            try:
+                batch_index = int(raw["batch_index"])
+            except (TypeError, ValueError):
+                batch_index = None
+        batch_time = None
+        if raw.get("batch_time") is not None:
+            try:
+                batch_time = int(raw["batch_time"])
+            except (TypeError, ValueError):
+                batch_time = None
         return {
             "display_name": "" if _is_placeholder_name(detail_name) else detail_name,
             "source_dwg": source_dwg,
+            "batch_index": batch_index,
+            "batch_time": batch_time,
         }
     except Exception:  # noqa: BLE001
-        return {"display_name": "", "source_dwg": ""}
+        return empty
 
 
 def sha256_of(path: Path, chunk: int = 1 << 20) -> str:
@@ -224,6 +239,7 @@ def ingest_file(path: Path, exe: Path | None = None, force: bool = False) -> dic
     asset_id, block_ids = _save_asset(
         path, h, rel, info, thumb_rel, semantic_hash,
         kind=kind, display_name=meta["display_name"], source_dwg=meta["source_dwg"],
+        batch_index=meta["batch_index"], created_at=meta["batch_time"],
     )
 
     if dxf_path is not None and dxf_path != dst and str(dxf_path).startswith(str(config.TMP)):
@@ -272,8 +288,11 @@ def _save_asset(path: Path, h: str, rel: str,
                 semantic_hash: str | None = None,
                 kind: str = "cad",
                 display_name: str = "",
-                source_dwg: str = "") -> tuple[int, list[int]]:
+                source_dwg: str = "",
+                batch_index: int | None = None,
+                created_at: int | None = None) -> tuple[int, list[int]]:
     ts = db.now()
+    block_ts = created_at if created_at else ts
     st = (config.DATA / rel).stat()
     display_name = (display_name or "").strip()
     source_dwg = (source_dwg or "").strip()
@@ -301,20 +320,20 @@ def _save_asset(path: Path, h: str, rel: str,
                 cur2 = conn.execute(
                     """INSERT INTO blocks(asset_id,block_name,display_name,unit,layer,
                                           is_dynamic,entity_count,bbox_w,bbox_h,
-                                          thumb_rel,source,source_dwg,created_at,updated_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?, 'xzrk', ?,?,?)""",
+                                          thumb_rel,source,source_dwg,batch_index,created_at,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?, 'xzrk', ?,?,?,?)""",
                     (asset_id, b["block_name"], b_disp, info["unit"],
                      b.get("layer", "0"), b.get("is_dynamic", 0),
                      b.get("entity_count"), info["bbox_w"], info["bbox_h"],
-                     thumb_rel, source_dwg or None, ts, ts),
+                     thumb_rel, source_dwg or None, batch_index, block_ts, ts),
                 )
                 block_ids.append(cur2.lastrowid)
         else:
             cur2 = conn.execute(
                 """INSERT INTO blocks(asset_id,block_name,display_name,layer,
-                                      thumb_rel,source,source_dwg,created_at,updated_at)
-                   VALUES(?,?,?, '0', ?, 'xzrk', ?,?,?)""",
-                (asset_id, path.stem, display_name, thumb_rel, source_dwg or None, ts, ts),
+                                      thumb_rel,source,source_dwg,batch_index,created_at,updated_at)
+                   VALUES(?,?,?, '0', ?, 'xzrk', ?,?,?,?)""",
+                (asset_id, path.stem, display_name, thumb_rel, source_dwg or None, batch_index, block_ts, ts),
             )
             block_ids.append(cur2.lastrowid)
         conn.commit()

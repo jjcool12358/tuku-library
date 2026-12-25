@@ -200,5 +200,65 @@ class CorePipelineTests(unittest.TestCase):
         self.assertEqual(data[0]["note"], "03G101")
 
 
+    def test_api_cad_ingest_endpoint(self) -> None:
+        client = server.app.test_client()
+        with (
+            mock.patch.object(server.config, "save_inbox_shared") as mock_save,
+            mock.patch.object(
+                server.cad,
+                "start_xzrk_in_cad",
+                return_value={"ok": True, "doc": "Drawing1.dwg"},
+            ) as mock_start,
+        ):
+            resp = client.post("/api/cad-ingest")
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.get_json()["ok"])
+            self.assertEqual(resp.get_json()["doc"], "Drawing1.dwg")
+            mock_save.assert_called_once()
+            mock_start.assert_called_once()
+
+        with (
+            mock.patch.object(server.config, "save_inbox_shared"),
+            mock.patch.object(
+                server.cad,
+                "start_xzrk_in_cad",
+                return_value={"ok": False, "error": "未检测到 CAD"},
+            ),
+        ):
+            resp = client.post("/api/cad-ingest")
+            self.assertEqual(resp.status_code, 409)
+            self.assertFalse(resp.get_json()["ok"])
+            self.assertEqual(resp.get_json()["error"], "未检测到 CAD")
+
+    def test_batch_order_preserved_in_newest_sort(self) -> None:
+        # 故意按 3, 1, 2 顺序入库（同一批次 batch_time=1000）
+        for idx, w in ((3, 103), (1, 101), (2, 102)):
+            p = self.inbox / f"batch1_{idx}.dxf"
+            make_simple_dxf(p, width=w, height=50)
+            p.with_suffix(".json").write_text(json.dumps({
+                "detail_name": f"第一批-{idx}",
+                "batch_index": idx,
+                "batch_time": 1000,
+            }, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(ingest.ingest_file(p)["status"], "ok")
+
+        # 较新的第二批（batch_time=2000）应排在第一批之前，且批内仍按 1, 2 升序
+        for idx, w in ((2, 202), (1, 201)):
+            p = self.inbox / f"batch2_{idx}.dxf"
+            make_simple_dxf(p, width=w, height=60)
+            p.with_suffix(".json").write_text(json.dumps({
+                "detail_name": f"第二批-{idx}",
+                "batch_index": idx,
+                "batch_time": 2000,
+            }, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(ingest.ingest_file(p)["status"], "ok")
+
+        rows = db.list_blocks(sort="newest")
+        self.assertEqual(
+            [r["display_name"] for r in rows],
+            ["第二批-1", "第二批-2", "第一批-1", "第一批-2", "第一批-3"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

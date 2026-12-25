@@ -42,6 +42,7 @@ class Watcher(threading.Thread):
         inbox = config.inbox_path()
         if not inbox.exists():
             return
+        candidates = []
         for p in inbox.iterdir():
             if not p.is_file() or p.suffix.lower() not in config.SUPPORTED_EXT:
                 continue
@@ -49,6 +50,9 @@ class Watcher(threading.Thread):
                 st = p.stat()
             except OSError:
                 continue
+            candidates.append((st.st_mtime_ns, p.name, p, st))
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        for _mtime_ns, _name, p, st in candidates:
             key = str(p)
             prev = self.pending.get(key)
             if prev is None or prev[0] != st.st_size:

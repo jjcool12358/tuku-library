@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS blocks (
   category_id   INTEGER REFERENCES categories(id) ON DELETE SET NULL,
   source        TEXT,                       -- xzrk / 手动导入
   source_dwg    TEXT,                       -- 来源 DWG 文件名（溯源用）
+  batch_index   INTEGER,                    -- 批量入库序号（先行后列，从左往右）
   deleted_at    INTEGER,                    -- 非空=已移入回收站（软删除，可恢复）
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
@@ -122,6 +123,8 @@ def init() -> None:
             conn.execute("ALTER TABLE blocks ADD COLUMN deleted_at INTEGER")
         if "source_dwg" not in cols:
             conn.execute("ALTER TABLE blocks ADD COLUMN source_dwg TEXT")
+        if "batch_index" not in cols:
+            conn.execute("ALTER TABLE blocks ADD COLUMN batch_index INTEGER")
         cur = conn.execute("SELECT COUNT(*) FROM categories")
         if cur.fetchone()[0] == 0:
             conn.executemany(
@@ -167,7 +170,9 @@ def list_blocks(q: str = "", category_id: int | None = None,
     elif sort == "size":
         sql += " ORDER BY (IFNULL(b.bbox_w, 0) * IFNULL(b.bbox_h, 0)) DESC, b.id DESC"
     else:
-        sql += " ORDER BY b.created_at DESC, b.id DESC"
+        sql += (" ORDER BY b.created_at DESC, "
+                "CASE WHEN b.batch_index IS NULL THEN 1 ELSE 0 END, "
+                "b.batch_index ASC, b.id DESC")
     sql += " LIMIT ? OFFSET ?"
     args += [limit, offset]
     conn = connect()
