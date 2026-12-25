@@ -769,6 +769,63 @@ def insert_many_via_command(items: list[dict], scale: float = 1.0,
             "scale": scale, "rotation": rotation}
 
 
+def _has_zone_identifier(path: Path) -> bool:
+    """检查文件是否带有 Windows 下载标记（Zone.Identifier / Mark-of-the-Web）。"""
+    if os.name != "nt":
+        return False
+    try:
+        fn = ctypes.windll.kernel32.GetFileAttributesW
+        fn.argtypes = [wintypes.LPCWSTR]
+        fn.restype = wintypes.DWORD
+        attrs = fn(f"{path}:Zone.Identifier")
+        return attrs != 0xFFFFFFFF
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _unblock_file(path: Path) -> bool:
+    """移除文件的 Zone.Identifier 备用数据流，避免 AutoCAD NETLOAD 报 0x80131515。"""
+    if os.name != "nt":
+        return True
+    if not _has_zone_identifier(path):
+        return True
+    try:
+        fn = ctypes.windll.kernel32.DeleteFileW
+        fn.argtypes = [wintypes.LPCWSTR]
+        fn.restype = wintypes.BOOL
+        fn(f"{path}:Zone.Identifier")
+    except Exception:  # noqa: BLE001
+        return False
+    return not _has_zone_identifier(path)
+
+
+def unblock_plugins() -> None:
+    """启动时尝试解除插件目录下所有 DLL 的下载锁定标记。"""
+    plugin_dir = config.BASE / "插件"
+    if not plugin_dir.is_dir():
+        return
+    for dll in plugin_dir.rglob("*.dll"):
+        _unblock_file(dll)
+
+
+def _prepare_loadable_dll(dll: Path) -> Path:
+    """确保待 NETLOAD 的 DLL 不带 Zone.Identifier；若原目录只读无法解除则写出干净副本。"""
+    dll = dll.resolve()
+    if _unblock_file(dll):
+        return dll
+    import hashlib
+
+    raw = dll.read_bytes()
+    tag = hashlib.sha256(raw).hexdigest()[:8]
+    dst_dir = Path(tempfile.gettempdir()) / "tuku"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst = dst_dir / f"{dll.stem}_{dll.parent.name}_{tag}{dll.suffix}"
+    if not dst.exists() or dst.stat().st_size != len(raw):
+        dst.write_bytes(raw)
+    _unblock_file(dst)
+    return dst
+
+
 def _xzrk_dll_for_hwnd(hwnd: int) -> Path | None:
     """根据当前 AutoCAD 进程路径选择合适的 Xzrk.dll（net8 / net48）。"""
     exe = _exe_of_window(hwnd)
@@ -804,7 +861,8 @@ def start_xzrk_in_cad() -> dict:
             }
         dll = _xzrk_dll_for_hwnd(hwnd)
         if dll is not None:
-            dll_str = str(dll.resolve()).replace("\\", "/")
+            load_dll = _prepare_loadable_dll(dll)
+            dll_str = str(load_dll).replace("\\", "/")
             type_text(f'(if (not (getcname "XZRK")) (command "_.NETLOAD" "{dll_str}")) (princ)', 0.003)
             time.sleep(0.15)
             _press(_VK_RETURN)

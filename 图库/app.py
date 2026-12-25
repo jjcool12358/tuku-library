@@ -437,6 +437,7 @@ def init_services() -> bool:
     if _port_in_use(PORT):
         return False
     config.ensure_dirs()
+    cad.unblock_plugins()
     db.init()
     w = Watcher(on_event=log, lock=scan_lock)
     w.start()

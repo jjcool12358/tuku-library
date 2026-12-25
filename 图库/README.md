@@ -30,8 +30,8 @@ DWG 转换用本机 AutoCAD 自带的 `accoreconsole.exe`，**不需要另装任
 
 入库由原生插件 `插件/Xzrk.dll` 提供，不再需要加载 `xzrk.lsp`。
 
-- **当前版本只编译 AutoCAD 2025～2026（net8）**：加载 `插件/net8/Xzrk.dll`
-- AutoCAD 2020～2024 的 `插件/net48/Xzrk.dll` 是旧版，**不含最新修复，暂不要使用**；等整体定稿后再补编
+- AutoCAD 2025～2026（net8）：加载 `插件/net8/Xzrk.dll`
+- AutoCAD 2020～2024（net48）：加载 `插件/net48/Xzrk.dll`（已与 net8 同步重编）
 - CAD 命令行输入 `NETLOAD`，选 `图库\插件\net8\Xzrk.dll`；想每次启动自动加载，就把这个 DLL 加进 `APPLOAD` 的启动组
 
 ```

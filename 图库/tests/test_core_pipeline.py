@@ -259,6 +259,21 @@ class CorePipelineTests(unittest.TestCase):
             ["第二批-1", "第二批-2", "第一批-1", "第一批-2", "第一批-3"],
         )
 
+    def test_unblock_zone_identifier_on_dll(self) -> None:
+        import os
+
+        if os.name != "nt":
+            self.skipTest("Zone.Identifier is Windows-only")
+        from core import cad
+
+        dll = self.root / "fake_plugin.dll"
+        dll.write_bytes(b"MZ_FAKE_DLL")
+        with open(f"{dll}:Zone.Identifier", "w", encoding="utf-8") as ads:
+            ads.write("[ZoneTransfer]\r\nZoneId=3\r\n")
+        self.assertTrue(cad._has_zone_identifier(dll))
+        resolved = cad._prepare_loadable_dll(dll)
+        self.assertFalse(cad._has_zone_identifier(resolved))
+
 
 if __name__ == "__main__":
     unittest.main()
